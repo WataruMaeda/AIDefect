@@ -1,4 +1,4 @@
-import os, re, json, subprocess, uuid
+import os, re, json, subprocess, uuid, shutil
 from pathlib import Path
 from datetime import datetime, timezone
 from collections import Counter
@@ -7,6 +7,14 @@ def run_batch(db,root,base,asc,n,device,model):
     if device!="cpu" or model:
         raise ValueError("雛森のランダム計測はCPU・モデルなしのみ対応")
     env=os.environ.copy()
+    # WSL --exec does not source interactive .bashrc.
+    for candidate in (env.get("DOTNET_ROOT"),str(Path.home()/".dotnet")):
+        if candidate and os.access(Path(candidate)/"dotnet",os.X_OK):
+            env["DOTNET_ROOT"]=candidate
+            env["PATH"]=candidate+os.pathsep+env.get("PATH","")
+            break
+    if not shutil.which("dotnet",path=env.get("PATH")):
+        raise RuntimeError(".NET SDK が見つかりません。DOTNET_ROOT または ~/.dotnet を確認してください。")
     if not env.get("STS2_DIR"):
         env["STS2_DIR"]="/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2"
     mod=Path(env["STS2_DIR"])/"mods/HinamoriMod"
