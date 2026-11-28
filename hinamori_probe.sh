@@ -15,6 +15,7 @@ work="$root/.hinamori-probe"
 mkdir -p "$work"
 # Copy source only; never change the normal evaluation engine.
 rsync -a --exclude bin --exclude obj "$src/engine/" "$work/engine/"
+export HINAMORI_PROBE_DATA="$work/userdata"
 export HINAMORI_MOD_DIR="$mod"
 export HINAMORI_BASELIB_DIR="$base"
 python3.12 - "$work/engine/Sts2Headless" <<'PY'
@@ -63,7 +64,12 @@ static class ModProbe
                 Console.WriteLine("[MOD] Initializing "+type.FullName+"."+name);
                 if(type.FullName=="BaseLib.BaseLibMain")
                 {
-                    new Harmony("aid.headless.baselib").Patch(method,transpiler:new HarmonyMethod(typeof(ModProbe),nameof(StripLogger)));
+                    var harmony=new Harmony("aid.headless.baselib");
+                    var config=assembly.GetType("BaseLib.Config.ModConfig",true)!;
+                    var ctor=config.GetConstructor(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic,null,new[]{typeof(string)},null)
+                        ?? throw new MissingMethodException(config.FullName,".ctor(string)");
+                    harmony.Patch(ctor,transpiler:new HarmonyMethod(typeof(ModProbe),nameof(RedirectConfigPath)));
+                    harmony.Patch(method,transpiler:new HarmonyMethod(typeof(ModProbe),nameof(StripLogger)));
                 }
                 var result=method.Invoke(null,null);
                 if(result is Task task) task.GetAwaiter().GetResult();
@@ -106,6 +112,30 @@ static class ModProbe
         Console.WriteLine("[MOD] Skipped native Godot script registration");
         if(removed!=1) throw new InvalidOperationException("Expected exactly one BaseLib logger initialization, found "+removed);
         Console.WriteLine("[MOD] Skipped native Godot logger initialization");
+        return code;
+    }
+    public static string ProbeDataDir()
+    {
+        var path=Environment.GetEnvironmentVariable("HINAMORI_PROBE_DATA") ?? throw new InvalidOperationException("Missing probe data directory");
+        Directory.CreateDirectory(path);
+        return path;
+    }
+    public static IEnumerable<CodeInstruction> RedirectConfigPath(IEnumerable<CodeInstruction> instructions)
+    {
+        var code=instructions.ToList();
+        int count=0;
+        foreach(var instruction in code)
+        {
+            if(instruction.opcode==OpCodes.Call && instruction.operand is MethodInfo method &&
+               method.DeclaringType?.FullName=="Godot.OS" && method.Name=="GetUserDataDir" &&
+               method.IsStatic && method.ReturnType==typeof(string) && method.GetParameters().Length==0)
+            {
+                instruction.operand=typeof(ModProbe).GetMethod(nameof(ProbeDataDir))!;
+                count++;
+            }
+        }
+        if(count!=1) throw new InvalidOperationException("Expected one config path call, found "+count);
+        Console.WriteLine("[MOD] Redirected config path to isolated probe directory");
         return code;
     }
     public static void ListCharacters()
