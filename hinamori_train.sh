@@ -16,9 +16,10 @@ mkdir -p "$run_dir"
 run_dir="$(realpath "$run_dir")"
 exec 9>"$work.training.lock"
 flock -n 9 || { echo "Training already running"; exit 1; }
+# Keep the lock in this shell; do not pass it to long-lived child processes.
 test -x "$src/.venv/bin/python"
 export PATH="$HOME/.dotnet:$PATH"
-bash hinamori_probe.sh catalog v0.114.0
+bash hinamori_probe.sh catalog v0.114.0 9>&-
 # Copy Python sources so their repository-relative catalog and DLL paths
 # resolve to the same isolated engine, not the vanilla installation.
 rsync -a --checksum --exclude __pycache__ "$src/python/" "$work/python/"
@@ -95,5 +96,5 @@ cfg.update(run_dir=str(run), actor_device=device, learner_device=device,
 (run/"launch.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 print(f"雛森 PPO: A0 / {previous} → {previous+steps} decisions / {device}", flush=True)
 PY
-"$src/.venv/bin/python" -I "$work/python/train_defect.py" --config "$run_dir/launch.json"
+"$src/.venv/bin/python" -I "$work/python/train_defect.py" --config "$run_dir/launch.json" 9>&-
 echo "Checkpoint: $run_dir/latest.pt"
