@@ -65,12 +65,61 @@ replace_once("Engine/RunSession.cs",
 replace_once("Engine/Obs/Events.cs",
     "var pots = fp.Owner.Potions.ToList();",
     "if (fp.Owner is not { } owner) return (0, 0);\n            var pots = owner.Potions.ToList();")
+# Add mod-specific observations without changing the base feature layout.
+replace_once("Engine/Obs/Cards.cs", "int cardTok = NumTokens - 1;", """int cardTok = NumTokens - 1;
+        if (HinamoriObservation.CardInfo(c, out var chant, out var tags, out var allChant))
+        {
+            Begin(); _f[0] = chant; _f[1] = (tags & 1) != 0 ? 1 : 0;
+            _f[2] = (tags & 2) != 0 ? 1 : 0; _f[3] = allChant ? 1 : 0;
+            Emit(null, TokenKind.Power, Vocab.Id("CARDMOD:HINAMORI_CHANT"), zone, cardTok, 0);
+        }""")
+replace_once("Engine/Obs/Creatures.cs", "int pwRank = 0;", """if (c.Player is { } player && HinamoriObservation.Ember(player, out var ember))
+        {
+            Begin(); _f[0] = ember;
+            Emit(null, TokenKind.Power, Vocab.Id("POWER:HINAMORI_EMBER_STATE"), Zone.Ally, tok, 0);
+        }
+        int pwRank = 0;""")
+replace_once("Engine/Catalog.cs", "int before = Vocab.Count;", """int before = Vocab.Count;
+        Vocab.Add("CARDMOD:HINAMORI_CHANT");
+        Vocab.Add("POWER:HINAMORI_EMBER_STATE");""")
 f=p/"Program.cs"
 s=f.read_text()
 anchor="PlayOne(c, 10, pos.ElementAtOrDefault(2)"
 assert s.count(anchor)==1
 f.write_text(s.replace(anchor,'PlayOne(c, int.Parse(pos.ElementAtOrDefault(4) ?? "10"), pos.ElementAtOrDefault(2)'))
 PY
+cat > "$work/engine/Sts2Headless/HinamoriObservation.cs" <<'CS'
+using MegaCrit.Sts2.Core.Models;
+using MegaCrit.Sts2.Core.Entities.Players;
+using System.Reflection;
+namespace Sts2Headless;
+static class HinamoriObservation
+{
+    const string Prefix = "HinamoriMod.HinamoriModCode.";
+    static Type? Find(string name) => AppDomain.CurrentDomain.GetAssemblies()
+        .Select(a => a.GetType(Prefix + name, false)).FirstOrDefault(t => t != null);
+    static readonly Type CardBase = Find("Cards.HinamoriModCard") ?? throw new InvalidOperationException("Missing Hinamori card API");
+    static readonly PropertyInfo Cost = CardBase.GetProperty("EffectiveChantCost") ?? throw new MissingMemberException("EffectiveChantCost");
+    static readonly PropertyInfo Tags = CardBase.GetProperty("HinamoriTags") ?? throw new MissingMemberException("HinamoriTags");
+    static readonly MethodInfo EmberGetter = Find("Commands.EmberState")?.GetMethod("GetAmount", new[]{typeof(Player)}) ?? throw new MissingMethodException("EmberState.GetAmount");
+    public static bool CardInfo(CardModel card, out int cost, out int tags, out bool all)
+    {
+        cost = -1; tags = 0; all = false;
+        if (!CardBase.IsInstanceOfType(card)) return false;
+        cost = Convert.ToInt32(Cost.GetValue(card));
+        tags = Convert.ToInt32(Tags.GetValue(card));
+        all = card.GetType().FullName == Prefix + "Cards.BlackCoffinMomo";
+        return true;
+    }
+    public static bool Ember(Player player, out float amount)
+    {
+        amount = 0;
+        if (!player.Character.Id.Entry.StartsWith("HINAMORIMOD-", StringComparison.Ordinal)) return false;
+        amount = Convert.ToSingle(EmberGetter.Invoke(null, new object[]{player}));
+        return true;
+    }
+}
+CS
 cat > "$work/engine/Sts2Headless/ModProbe.cs" <<'CS'
 using System.Reflection;
 using System.Reflection.Emit;
