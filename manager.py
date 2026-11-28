@@ -120,6 +120,33 @@ def main():
         (out/"settings.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
         db.execute("INSERT INTO batches VALUES(?,?,?,?,?,?,?,?,?,?)",(batch,character,asc,n,0,0,"running",str(out),str(ckpt),created));db.commit()
         code=1
+        import threading
+        stop_progress=threading.Event()
+        offsets={}
+        progress=[0,0,0]
+        def report_progress():
+            for f in sorted(out.glob("runs_s*.jsonl")):
+                with f.open(encoding="utf-8") as stream:
+                    stream.seek(offsets.get(f.name,0))
+                    while True:
+                        line=stream.readline()
+                        if not line or not line.endswith("\n"): break
+                        offsets[f.name]=stream.tell()
+                        try: row=json.loads(line)
+                        except json.JSONDecodeError: continue
+                        progress[0]+=1
+                        win=row.get("win")
+                        progress[1]+=int(win is True)
+                        progress[2]+=int(win is False)
+                        done,wins,losses=progress
+                        rate=f"{wins/(wins+losses):.1%}" if wins+losses else "-"
+                        result="勝利" if win is True else "敗北" if win is False else "不明"
+                        print(f"【{done}/{n}ラン】{result} | 到達階層: {row.get('floor','不明')} | 累計: {wins}勝 {losses}敗 | 勝率: {rate}",flush=True)
+        def monitor():
+            while not stop_progress.wait(0.5):
+                report_progress()
+        watcher=threading.Thread(target=monitor,daemon=True)
+        watcher.start()
         try:
             with (out/"console.log").open("w",encoding="utf-8") as log:
                 with subprocess.Popen(cmd,cwd=ENGINE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace") as p:
@@ -127,6 +154,9 @@ def main():
                         print(japanese_log(line),end="",flush=True);log.write(line);log.flush()
                     code=p.wait()
         finally:
+            stop_progress.set()
+            watcher.join()
+            report_progress()
             rows=[]
             for f in out.glob("runs_s*.jsonl"):
                 for line in f.read_text(encoding="utf-8").splitlines():
@@ -135,7 +165,10 @@ def main():
             completed=len(rows);wins=sum(r.get("win") is True for r in rows)
             status="completed" if code==0 and completed==n else "incomplete"
             db.execute("UPDATE batches SET completed=?,wins=?,status=? WHERE id=?",(completed,wins,status,batch));db.commit()
-            print(f"{character}: {wins}/{completed} wins; {status}; {out}",flush=True)
+            names=dict(zip(CHARACTERS,["アイアンクラッド","ネクロバインダー","サイレント","リージェント","ディフェクト","雛森桃"]))
+            losses=sum(r.get("win") is False for r in rows)
+            rate=f"{wins/(wins+losses):.1%}" if wins+losses else "-"
+            print(f"【計測{'完了' if status=='completed' else '未完了'}】{names[character]} / A{asc} / {completed}/{n}ラン / {wins}勝 {losses}敗 / 勝率 {rate}",flush=True)
         return 0 if status=="completed" else 1
 if __name__=="__main__":
     try: sys.exit(main())
