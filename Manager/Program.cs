@@ -59,7 +59,17 @@ public sealed class ManagerWindow:Window {
  }
  static DataGrid LocalizedGrid(object rows,string field){
  var grid=MakeGrid(rows);
- grid.AutoGeneratingColumn+=(_,e)=>{if((e.PropertyName=="選択率"||e.PropertyName=="選択ラン勝率")&&e.Column is DataGridBoundColumn column){column.Binding=new System.Windows.Data.Binding(e.PropertyName){StringFormat="P1",TargetNullValue="-"};column.SortMemberPath=e.PropertyName;}};
+ grid.AutoGeneratingColumn+=(_,e)=>{if((e.PropertyName=="選択率"||e.PropertyName=="選択ラン勝率")&&e.Column is DataGridBoundColumn column){column.Binding=new System.Windows.Data.Binding(e.PropertyName){StringFormat="P1",TargetNullValue="-"};column.SortMemberPath=e.PropertyName;column.CanUserSort=true;}};
+ grid.Sorting+=(_,e)=>{
+ var key=e.Column.SortMemberPath;
+ if(key!="選択率"&&key!="選択ラン勝率")return;
+ e.Handled=true;
+ var direction=e.Column.SortDirection==System.ComponentModel.ListSortDirection.Ascending?System.ComponentModel.ListSortDirection.Descending:System.ComponentModel.ListSortDirection.Ascending;
+ var view=System.Windows.Data.CollectionViewSource.GetDefaultView(grid.ItemsSource);
+ using(view.DeferRefresh()){view.SortDescriptions.Clear();view.SortDescriptions.Add(new System.ComponentModel.SortDescription(key,direction));}
+ foreach(var col in grid.Columns)col.SortDirection=null;
+ e.Column.SortDirection=direction;
+ };
  grid.LoadingRow+=(_,e)=>{
  var id=e.Row.Item.GetType().GetProperty("ID")?.GetValue(e.Row.Item)?.ToString()??"";
  var desc=Localized(field,id,"description");
