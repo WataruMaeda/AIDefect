@@ -5,6 +5,31 @@ from datetime import datetime, timezone
 ROOT=Path(__file__).resolve().parent
 ENGINE=ROOT/"upstream/game-v0.114.0"
 CHARACTERS={"IRONCLAD":"ironclad_ema_v24782.pt","NECROBINDER":"necrobinder_raw_v25875.pt","SILENT":None,"REGENT":None,"DEFECT":None,"HINAMORI":None}
+def import_smoke(db):
+    source=ENGINE/"out/aid_smoke"
+    files=sorted(source.glob("runs_s*.jsonl"))
+    if not files:
+        print("以前の smoke 結果が見つかりません: "+str(source))
+        return
+    rows={}
+    for f in files:
+        for line in f.read_text(encoding="utf-8").splitlines():
+            try: r=json.loads(line)
+            except json.JSONDecodeError: continue
+            if r.get("character")=="IRONCLAD" and r.get("asc")==10 and isinstance(r.get("win"),bool) and r.get("seed"):
+                rows[r["seed"]]=r
+    if not rows: return
+    import shutil
+    out=ROOT/"results/ironclad/imported-smoke"
+    if not out.exists():
+        shutil.copytree(source,out)
+    # Refresh only the normalized result file; retain original replay files.
+    for f in out.glob("runs_s*.jsonl"):
+        if f.name!="runs_s0.jsonl": f.unlink()
+    (out/"runs_s0.jsonl").write_text("".join(json.dumps(r,ensure_ascii=False)+"\n" for r in rows.values()),encoding="utf-8")
+    created=datetime.fromtimestamp(min(f.stat().st_mtime for f in files),timezone.utc).isoformat()
+    db.execute("INSERT OR REPLACE INTO batches VALUES(?,?,?,?,?,?,?,?,?,?)",("imported-smoke","IRONCLAD",10,5,len(rows),sum(r["win"] for r in rows.values()),"imported",str(out),CHARACTERS["IRONCLAD"],created))
+    db.commit()
 def main():
     mode, character, *args=sys.argv[1:]
     if character not in CHARACTERS: raise ValueError("Unknown character")
@@ -13,8 +38,17 @@ def main():
     with sqlite3.connect(ROOT/"results"/"runs.sqlite3") as db:
         db.execute("CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, character TEXT, asc INTEGER, requested INTEGER, completed INTEGER, wins INTEGER, status TEXT, path TEXT, model TEXT, created TEXT)")
         if mode=="history":
+            if character=="IRONCLAD":
+                import_smoke(db)
             for row in db.execute("SELECT created,asc,requested,completed,wins,status,path FROM batches WHERE character=? ORDER BY created DESC",(character,)):
-                print(json.dumps(row,ensure_ascii=False))
+                created,asc,requested,completed,wins,status,path=row
+                print(f"{created} | A{asc} | {completed}/{requested} ラン | {wins}勝 {completed-wins}敗 | 勝率 {wins/completed:.1%}" if completed else f"{created} | A{asc} | 結果なし")
+                print(f"状態: {status} / 保存先: {path}")
+                for f in sorted(Path(path).glob("runs_s*.jsonl")):
+                    for line in f.read_text(encoding="utf-8").splitlines():
+                        try: item=json.loads(line)
+                        except json.JSONDecodeError: continue
+                        print(f"  Seed: {item.get('seed','?')} | {'勝利' if item.get('win') is True else '敗北' if item.get('win') is False else '不明'} | 到達情報: {item.get('pos','不明')}")
             return 0
         if mode!="run": raise ValueError("Unknown mode")
         if character=="HINAMORI": raise ValueError("Hinamori engine integration is not implemented")
