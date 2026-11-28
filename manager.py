@@ -30,6 +30,27 @@ def import_smoke(db):
     created=datetime.fromtimestamp(min(f.stat().st_mtime for f in files),timezone.utc).isoformat()
     db.execute("INSERT OR REPLACE INTO batches VALUES(?,?,?,?,?,?,?,?,?,?)",("imported-smoke","IRONCLAD",10,5,len(rows),sum(r["win"] for r in rows.values()),"imported",str(out),CHARACTERS["IRONCLAD"],created))
     db.commit()
+def show_items(rows):
+    for field,title in (("cards","カード報酬"),("ancient","古代人の選択"),("relic","レリック報酬")):
+        stats={}
+        print("\n【"+title+"】")
+        for r in rows:
+            for name,v in (r.get(field) or {}).items():
+                if name.startswith("_") or not isinstance(v,list) or len(v)!=6: continue
+                offered,selected=sum(v[:3]),sum(v[3:])
+                s=stats.setdefault(name,[0,0,0,0])
+                s[0]+=offered;s[1]+=selected
+                if selected:
+                    s[2]+=1;s[3]+=int(r.get("win") is True)
+        if not stats: print("記録なし")
+        for name,(offered,selected,n,wins) in sorted(stats.items(),key=lambda x:(-x[1][1],x[0])):
+            if field=="relic":
+                print(f"{name} | 出現 {offered} | 明示スキップ {selected}")
+            else:
+                rate=f"{selected/offered:.1%}" if offered else "-"
+                win=f"{wins/n:.1%} ({wins}/{n})" if n else "-"
+                print(f"{name} | 提示 {offered} | 選択 {selected} | 選択率 {rate} | 選択ラン勝率 {win}")
+    print("注意: レリックの出現数は取得数ではありません。ショップ・初期デッキ等を含む最終所持一覧ではありません。")
 def main():
     mode, character, *args=sys.argv[1:]
     if character not in CHARACTERS: raise ValueError("Unknown character")
@@ -44,11 +65,16 @@ def main():
                 created,asc,requested,completed,wins,status,path=row
                 print(f"{created} | A{asc} | {completed}/{requested} ラン | {wins}勝 {completed-wins}敗 | 勝率 {wins/completed:.1%}" if completed else f"{created} | A{asc} | 結果なし")
                 print(f"状態: {status} / 保存先: {path}")
+                batch_rows=[]
                 for f in sorted(Path(path).glob("runs_s*.jsonl")):
                     for line in f.read_text(encoding="utf-8").splitlines():
                         try: item=json.loads(line)
                         except json.JSONDecodeError: continue
+                        batch_rows.append(item)
                         print(f"  Seed: {item.get('seed','?')} | {'勝利' if item.get('win') is True else '敗北' if item.get('win') is False else '不明'} | 到達情報: {item.get('pos','不明')}")
+                        show_items([item])
+                print("\\n--- バッチ集計 ---")
+                show_items(batch_rows)
             return 0
         if mode!="run": raise ValueError("Unknown mode")
         if character=="HINAMORI": raise ValueError("Hinamori engine integration is not implemented")
