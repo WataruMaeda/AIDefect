@@ -113,10 +113,12 @@ def main():
                 show_items(batch_rows)
             return 0
         if mode!="run": raise ValueError("Unknown mode")
-        if character=="HINAMORI": raise ValueError("Hinamori engine integration is not implemented")
         asc,n,device,model=args
         asc,n=int(asc),int(n)
         if not 0<=asc<=10 or not 1<=n<=100000 or device not in ("cpu","cuda"): raise ValueError("Invalid settings")
+        if character=="HINAMORI":
+            from hinamori_random import run_batch
+            return run_batch(db,ROOT,base,asc,n,device,model)
         default=CHARACTERS[character]
         if not model and not default: raise ValueError("No bundled model for this character; specify a trusted checkpoint")
         ckpt=Path(model).expanduser().resolve() if model else ROOT/"upstream/weights/files_v6"/default
