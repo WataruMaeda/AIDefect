@@ -14,7 +14,7 @@ src="$root/upstream/game-v0.114.0"
 work="$root/.hinamori-probe"
 mkdir -p "$work"
 # Copy source only; never change the normal evaluation engine.
-rsync -a --exclude bin --exclude obj "$src/engine/" "$work/engine/"
+rsync -a --checksum --exclude bin --exclude obj "$src/engine/" "$work/engine/"
 export HINAMORI_PROBE_DATA="$work/userdata"
 export HINAMORI_MOD_DIR="$mod"
 export HINAMORI_BASELIB_DIR="$base"
@@ -26,6 +26,11 @@ s=f.read_text()
 anchor="        ModelDb.Init();"
 assert s.count(anchor)==1
 f.write_text(s.replace(anchor,"        ModProbe.Load();\n"+anchor+"\n        ModProbe.ListCharacters();"))
+f=p/"Program.cs"
+s=f.read_text()
+anchor="PlayOne(c, 10, pos.ElementAtOrDefault(2)"
+assert s.count(anchor)==1
+f.write_text(s.replace(anchor,'PlayOne(c, int.Parse(pos.ElementAtOrDefault(4) ?? "10"), pos.ElementAtOrDefault(2)'))
 PY
 cat > "$work/engine/Sts2Headless/ModProbe.cs" <<'CS'
 using System.Reflection;
@@ -154,4 +159,5 @@ static class ModProbe
 }
 CS
 dotnet build "$work/engine/Sts2Headless" -c Release -p:Sts2GameVersion=v0.114.0
-dotnet "$work/engine/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll" probe
+if [[ "${1:-}" == "--build-only" ]]; then exit 0; fi
+dotnet "$work/engine/Sts2Headless/bin/Release/net9.0/Sts2Headless.dll" "${@:-probe}"
