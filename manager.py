@@ -1,0 +1,56 @@
+"""AIDefect evaluation launcher. No training or custom-character support yet."""
+import sys, json, subprocess, hashlib, sqlite3, uuid
+from pathlib import Path
+from datetime import datetime, timezone
+ROOT=Path(__file__).resolve().parent
+ENGINE=ROOT/"upstream/game-v0.114.0"
+CHARACTERS={"IRONCLAD":"ironclad_ema_v24782.pt","NECROBINDER":"necrobinder_raw_v25875.pt","SILENT":None,"REGENT":None,"DEFECT":None,"HINAMORI":None}
+def main():
+    mode, character, *args=sys.argv[1:]
+    if character not in CHARACTERS: raise ValueError("Unknown character")
+    base=ROOT/"results"/character.lower()
+    base.mkdir(parents=True,exist_ok=True)
+    with sqlite3.connect(ROOT/"results"/"runs.sqlite3") as db:
+        db.execute("CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, character TEXT, asc INTEGER, requested INTEGER, completed INTEGER, wins INTEGER, status TEXT, path TEXT, model TEXT, created TEXT)")
+        if mode=="history":
+            for row in db.execute("SELECT created,asc,requested,completed,wins,status,path FROM batches WHERE character=? ORDER BY created DESC",(character,)):
+                print(json.dumps(row,ensure_ascii=False))
+            return 0
+        if mode!="run": raise ValueError("Unknown mode")
+        if character=="HINAMORI": raise ValueError("Hinamori engine integration is not implemented")
+        asc,n,device,model=args
+        asc,n=int(asc),int(n)
+        if not 0<=asc<=10 or not 1<=n<=100000 or device not in ("cpu","cuda"): raise ValueError("Invalid settings")
+        default=CHARACTERS[character]
+        if not model and not default: raise ValueError("No bundled model for this character; specify a trusted checkpoint")
+        ckpt=Path(model).expanduser().resolve() if model else ROOT/"upstream/weights/files_v6"/default
+        if not ckpt.is_file(): raise FileNotFoundError(ckpt)
+        batch=uuid.uuid4().hex
+        out=base/batch;out.mkdir()
+        created=datetime.now(timezone.utc).isoformat()
+        cmd=[str(ENGINE/".venv/bin/python"),"-I","tools/ability_test.py","--character",character,"--ckpt",str(ckpt),"--asc",f"{asc}-{asc}","--runs",str(n),"--seed-prefix","TEST","--envs","1","--device",device,"--out",str(out),"--req-extra",json.dumps({"obs_format":28,"loop_cut":True,"stall_turns":20})]
+        meta={"character":character,"asc":asc,"runs":n,"model":str(ckpt),"device":device,"game_version":"v0.114.0","command":cmd,"created":created}
+        with ckpt.open("rb") as f: meta["model_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
+        (out/"settings.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
+        db.execute("INSERT INTO batches VALUES(?,?,?,?,?,?,?,?,?,?)",(batch,character,asc,n,0,0,"running",str(out),str(ckpt),created));db.commit()
+        code=1
+        try:
+            with (out/"console.log").open("w",encoding="utf-8") as log:
+                with subprocess.Popen(cmd,cwd=ENGINE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace") as p:
+                    for line in p.stdout:
+                        print(line,end="",flush=True);log.write(line);log.flush()
+                    code=p.wait()
+        finally:
+            rows=[]
+            for f in out.glob("runs_s*.jsonl"):
+                for line in f.read_text(encoding="utf-8").splitlines():
+                    try: rows.append(json.loads(line))
+                    except json.JSONDecodeError: pass
+            completed=len(rows);wins=sum(r.get("win") is True for r in rows)
+            status="completed" if code==0 and completed==n else "incomplete"
+            db.execute("UPDATE batches SET completed=?,wins=?,status=? WHERE id=?",(completed,wins,status,batch));db.commit()
+            print(f"{character}: {wins}/{completed} wins; {status}; {out}",flush=True)
+        return 0 if status=="completed" else 1
+if __name__=="__main__":
+    try: sys.exit(main())
+    except Exception as e: print(str(e),file=sys.stderr);sys.exit(1)
