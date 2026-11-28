@@ -20,8 +20,43 @@ public sealed class ManagerWindow:Window {
  ComboBox Characters(){var c=new ComboBox{ItemsSource=names,SelectedIndex=0,Margin=new Thickness(0,4,0,8)};return c;}
  static ComboBox Choice(IEnumerable<string> items,int index=0)=>new(){ItemsSource=items,SelectedIndex=index,Margin=new Thickness(0,4,0,8)};
  static void Field(StackPanel p,string name,Control c){p.Children.Add(Text(name));p.Children.Add(c);}
- void Home(){var p=Page("AIDefect Manager",false);p.Children.Add(Btn("計測 — 自動ラン",Measure));p.Children.Add(Btn("結果確認 — 全体・個別",Results));}
+ void Home(){var p=Page("AIDefect Manager",false);p.Children.Add(Btn("計測 — 自動ラン",Measure));p.Children.Add(Btn("結果確認 — 全体・個別",Results));p.Children.Add(Btn("AI学習・モデル管理",Training));}
  ProcessStartInfo Command(params string[] args){var psi=new ProcessStartInfo("wsl.exe"){UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true,StandardOutputEncoding=System.Text.Encoding.UTF8,StandardErrorEncoding=System.Text.Encoding.UTF8};foreach(var a in new[]{"-d","Ubuntu-24.04","--cd","~","--exec","python3.12","AIDefect/manager.py"}.Concat(args))psi.ArgumentList.Add(a);return psi;}
+ 
+ ProcessStartInfo TrainingCommand(params string[] args){
+ var psi=Command();psi.ArgumentList[6]="AIDefect/training_manager.py";foreach(var a in args)psi.ArgumentList.Add(a);return psi;
+ }
+ void Training(){
+ var p=Page("雛森 AI学習・モデル管理");
+ var name=new TextBox{Text="hinamori-training"};var steps=new TextBox{Text="10000"};var device=Choice(new[]{"cpu","cuda"});var envs=Choice(Enumerable.Range(1,16).Select(i=>i.ToString()),1);
+ var game=new TextBox{Text="/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2"};
+ Field(p,"モデル名（同じ名前で再開）",name);Field(p,"追加学習ステップ",steps);Field(p,"デバイス",device);Field(p,"並列環境数",envs);Field(p,"ゲームのWSLパス",game);
+ var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};p.Children.Add(status);p.Children.Add(progress);
+ var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};
+ var buttons=new WrapPanel();p.Children.Add(buttons);
+ Button? start=null,stop=null,models=null;string active="";
+ start=Btn("学習開始・再開",async ()=>{
+ if(busy)return;if(!long.TryParse(steps.Text,out var n)||n<1){MessageBox.Show("正のステップ数を指定してください");return;}
+ if(!System.Text.RegularExpressions.Regex.IsMatch(name.Text,@"^[A-Za-z0-9_-]{1,64}$")){MessageBox.Show("モデル名は英数字・ハイフン・アンダースコアのみ");return;}
+ active=name.Text;busy=true;start!.IsEnabled=false;stop!.IsEnabled=true;models!.IsEnabled=false;name.IsEnabled=false;log.Clear();progress.Value=0;status.Text="起動中";
+ long? baseline=null;var watch=Stopwatch.StartNew();
+ try{using var proc=new Process{StartInfo=TrainingCommand("train",active,n.ToString(),device.Text,envs.Text,game.Text)};
+ void Append(string? line){if(line==null)return;Dispatcher.BeginInvoke(new Action(()=>{
+ try{using var doc=JsonDocument.Parse(line);var e=doc.RootElement;if(Str(e,"state")=="progress"){
+ var total=Get(e,"total_steps").GetInt64();if(baseline==null)baseline=Math.Max(0,total-(Get(e,"run_steps").ValueKind==JsonValueKind.Number?Get(e,"run_steps").GetInt64():0));
+ var done=Math.Max(0,total-baseline.Value);progress.Value=Math.Min(100,100.0*done/n);var speed=Get(e,"sps").GetDouble();
+ status.Text=$"Version {Str(e,"version")} / 累計 {total:N0} / 経過 {watch.Elapsed:hh\\:mm\\:ss} / {speed:F0} steps/s";
+ }else if(Str(e,"state")=="finished"){status.Text=Str(e,"reason")+" / "+Str(e,"checkpoint");}
+ }catch(JsonException){}catch(InvalidOperationException){}
+ log.AppendText(line+Environment.NewLine);log.ScrollToEnd();}));}
+ proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();
+ if(proc.ExitCode==0){progress.Value=100;status.Text="学習完了";}else status.Text="中断または異常終了 — manager.log を確認";
+ }catch(Exception ex){status.Text=ex.Message;}finally{busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;}
+ });
+ stop=Btn("中断・保存",async ()=>{try{using var proc=Process.Start(TrainingCommand("stop",active))!;await proc.WaitForExitAsync();status.Text="中断要求送信";}catch(Exception ex){status.Text=ex.Message;}});stop.IsEnabled=false;
+ models=Btn("保存済みモデル一覧",async ()=>{if(busy)return;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var error=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await error);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).Select(e=>new{モデル=Str(e,"name"),Version=Str(e,"version"),ステップ=Str(e,"total_steps"),パス=Str(e,"path")}).ToArray();var w=new Window{Title="保存済みモデル",Width=850,Height=400,Owner=this,Content=MakeGrid(rows)};w.ShowDialog();}catch(Exception ex){status.Text=ex.Message;}});
+ buttons.Children.Add(start);buttons.Children.Add(stop);buttons.Children.Add(models);root.Children.Add(log);
+ }
  void Measure(){
  var p=Page("計測条件設定");var ch=Characters();var asc=Choice(Enumerable.Range(0,11).Select(i=>i.ToString()),10);var device=Choice(new[]{"cpu","cuda"});var runs=new TextBox{Text="100"};var model=new TextBox();
  Field(p,"キャラクター",ch);Field(p,"アセンション",asc);Field(p,"ラン回数",runs);Field(p,"デバイス",device);Field(p,"信頼できるモデルのWSLパス（空欄で既定）",model);
