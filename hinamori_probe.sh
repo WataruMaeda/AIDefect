@@ -14,7 +14,10 @@ src="$root/upstream/game-v0.114.0"
 work="$root/.hinamori-probe"
 mkdir -p "$work"
 # Copy source only; never change the normal evaluation engine.
-rsync -a --checksum --exclude bin --exclude obj "$src/engine/" "$work/engine/"
+rsync -a --checksum --exclude bin --exclude obj --exclude /catalog/vocab.txt "$src/engine/" "$work/engine/"
+if [[ ! -f "$work/engine/catalog/vocab.txt" ]]; then
+  cp "$src/engine/catalog/vocab.txt" "$work/engine/catalog/vocab.txt"
+fi
 export HINAMORI_LOCALE_DIR="$root/Manager/localization/HinamoriMod"
 export HINAMORI_PROBE_DATA="$work/userdata"
 export HINAMORI_MOD_DIR="$mod"
@@ -82,6 +85,13 @@ replace_once("Engine/Obs/Creatures.cs", "int pwRank = 0;", """if (c.Player is { 
 replace_once("Engine/Catalog.cs", "int before = Vocab.Count;", """int before = Vocab.Count;
         Vocab.Add("CARDMOD:HINAMORI_CHANT");
         Vocab.Add("POWER:HINAMORI_EMBER_STATE");""")
+# Preserve generated vocabulary across rebuilds; upstream rsync otherwise resets it.
+replace_once("RandomDriver.cs", "var c = d.Choices[j];", """var c = d.Choices[j];
+            if (Environment.GetEnvironmentVariable("HINAMORI_TRACE_OBS") == "1" && d.Kind == DecisionKind.Combat)
+            {
+                var obs = Observation.Build(run, d, true);
+                HinamoriObservation.Trace(obs, i, c.Label);
+            }""")
 f=p/"Program.cs"
 s=f.read_text()
 anchor="PlayOne(c, 10, pos.ElementAtOrDefault(2)"
@@ -102,6 +112,26 @@ static class HinamoriObservation
     static readonly PropertyInfo Cost = CardBase.GetProperty("EffectiveChantCost") ?? throw new MissingMemberException("EffectiveChantCost");
     static readonly PropertyInfo Tags = CardBase.GetProperty("HinamoriTags") ?? throw new MissingMemberException("HinamoriTags");
     static readonly MethodInfo EmberGetter = Find("Commands.EmberState")?.GetMethod("GetAmount", new[]{typeof(Player)}) ?? throw new MissingMethodException("EmberState.GetAmount");
+    public static void Trace(Observation obs, int step, string action)
+    {
+        if (obs.NumTokens == 0 || obs.TF.Count % obs.NumTokens != 0)
+            throw new InvalidOperationException("Invalid observation shape");
+        int stride = obs.TF.Count / obs.NumTokens;
+        var rows = new List<object>();
+        for (int i = 0; i < obs.NumTokens; i++)
+        {
+            int off = i * Observation.TokInts;
+            int id = obs.TI[off + 1];
+            string key = Vocab.AllKeys[id];
+            if (!key.Contains("HINAMORI", StringComparison.Ordinal)) continue;
+            int owner = obs.TI[off + 3];
+            string? ownerKey = owner >= 0 && owner < obs.NumTokens
+                ? Vocab.AllKeys[obs.TI[owner * Observation.TokInts + 1]] : null;
+            rows.Add(new { key, owner, ownerKey, zone = obs.TI[off + 2],
+                features = obs.TF.GetRange(i * stride, Math.Min(4, stride)) });
+        }
+        Console.WriteLine("[HINA_OBS] " + System.Text.Json.JsonSerializer.Serialize(new { step, action, rows }));
+    }
     public static bool CardInfo(CardModel card, out int cost, out int tags, out bool all)
     {
         cost = -1; tags = 0; all = false;
