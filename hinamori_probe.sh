@@ -200,11 +200,40 @@ static class ModProbe
                 if(result is Task task) task.GetAwaiter().GetResult();
             }
         }
+        var architect = typeof(MegaCrit.Sts2.Core.Models.Events.TheArchitect);
+        var dialogue = AccessTools.PropertyGetter(architect, "Dialogue")
+            ?? throw new MissingMemberException(architect.FullName, "Dialogue");
+        var win = AccessTools.Method(architect, "WinRun", Type.EmptyTypes)
+            ?? throw new MissingMethodException(architect.FullName, "WinRun");
+        var moveNext = AccessTools.AsyncMoveNext(win)
+            ?? throw new MissingMethodException("TheArchitect.WinRun.MoveNext");
+        new Harmony("aid.headless.architect").Patch(moveNext, transpiler: new HarmonyMethod(typeof(ModProbe), nameof(GuardArchitectDialogue)));
         var getter=AccessTools.PropertyGetter(typeof(MegaCrit.Sts2.Core.Helpers.ReflectionHelper),"ModTypes") ?? throw new MissingMethodException("ReflectionHelper.ModTypes");
         if(getter.ReturnType!=typeof(Type[])) throw new InvalidOperationException("Unexpected ModTypes return type");
         ModTypes=loaded.SelectMany(a=>a.GetTypes()).Distinct().ToArray();
         new Harmony("aid.headless.modtypes").Patch(getter,prefix:new HarmonyMethod(typeof(ModProbe),nameof(SupplyModTypes)));
         Console.WriteLine("[MOD] Supplied "+ModTypes.Length+" mod types to game reflection");
+    }
+    public static MegaCrit.Sts2.Core.Entities.Ancients.ArchitectAttackers EndingAttackers(MegaCrit.Sts2.Core.Entities.Ancients.AncientDialogue? dialogue)
+        => dialogue?.EndAttackers ?? MegaCrit.Sts2.Core.Entities.Ancients.ArchitectAttackers.None;
+    public static IEnumerable<CodeInstruction> GuardArchitectDialogue(IEnumerable<CodeInstruction> instructions)
+    {
+        var code = instructions.ToList();
+        int count = 0;
+        foreach (var instruction in code)
+        {
+            if (instruction.operand is MethodInfo method &&
+                method.DeclaringType == typeof(MegaCrit.Sts2.Core.Entities.Ancients.AncientDialogue) &&
+                method.Name == "get_EndAttackers" && method.GetParameters().Length == 0)
+            {
+                instruction.opcode = OpCodes.Call;
+                instruction.operand = typeof(ModProbe).GetMethod(nameof(EndingAttackers))!;
+                count++;
+            }
+        }
+        if (count != 2) throw new InvalidOperationException("Expected two Architect ending animation reads, found " + count);
+        Console.WriteLine("[MOD] Guarded missing Architect ending dialogue");
+        return code;
     }
     static Type[] ModTypes=Array.Empty<Type>();
     public static bool SupplyModTypes(ref Type[] __result) { __result=ModTypes; return false; }
