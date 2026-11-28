@@ -5,6 +5,19 @@ from datetime import datetime, timezone
 ROOT=Path(__file__).resolve().parent
 ENGINE=ROOT/"upstream/game-v0.114.0"
 CHARACTERS={"IRONCLAD":"ironclad_ema_v24782.pt","NECROBINDER":"necrobinder_raw_v25875.pt","SILENT":None,"REGENT":None,"DEFECT":None,"HINAMORI":None}
+def japanese_log(line):
+    import re
+    rules=[
+        (r"内容先验按特征名对齐[：:]\s*(\d+) 列 → (\d+) 列[，,]\s*对上 (\d+) 列[，,]\s*新特征 (\d+) 列补 0[，,]\s*旧版独有 (\d+) 列丢掉",r"モデル特徴量を調整：\1 → \2列（一致 \3、新規ゼロ初期化 \4、旧版のみ \5）"),
+        (r"词表 (\d+) → (\d+) 项[：:].*",r"語彙データ更新：\1 → \2件（新規IDの埋め込みを初期化）"),
+        (r"版本 (\d+)[，,]\s*本分片 (\d+) 局待打",r"モデルVer.\1：\2ランを実行予定"),
+        (r"进阶 (\d+)[：:]\s*(\d+) 局[，,]\s*通关 (\d+)[，,]\s*用时 (\d+) 秒",r"アセンション\1：\2ラン完了、\3勝、所要時間\4秒"),
+        (r"回放保存失败", "リプレイ保存失敗"),
+    ]
+    for pattern,replacement in rules:
+        line=re.sub(pattern,replacement,line)
+    return line
+
 def import_smoke(db):
     source=ENGINE/"out/aid_smoke"
     files=sorted(source.glob("runs_s*.jsonl"))
@@ -111,7 +124,7 @@ def main():
             with (out/"console.log").open("w",encoding="utf-8") as log:
                 with subprocess.Popen(cmd,cwd=ENGINE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace") as p:
                     for line in p.stdout:
-                        print(line,end="",flush=True);log.write(line);log.flush()
+                        print(japanese_log(line),end="",flush=True);log.write(line);log.flush()
                     code=p.wait()
         finally:
             rows=[]
