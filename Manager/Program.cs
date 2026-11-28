@@ -59,6 +59,7 @@ public sealed class ManagerWindow:Window {
  }
  static DataGrid LocalizedGrid(object rows,string field){
  var grid=MakeGrid(rows);
+ grid.AutoGeneratingColumn+=(_,e)=>{if((e.PropertyName=="選択率"||e.PropertyName=="選択ラン勝率")&&e.Column is DataGridBoundColumn column){column.Binding=new System.Windows.Data.Binding(e.PropertyName){StringFormat="P1",TargetNullValue="-"};column.SortMemberPath=e.PropertyName;}};
  grid.LoadingRow+=(_,e)=>{
  var id=e.Row.Item.GetType().GetProperty("ID")?.GetValue(e.Row.Item)?.ToString()??"";
  var desc=Localized(field,id,"description");
@@ -69,7 +70,7 @@ public sealed class ManagerWindow:Window {
  static DataGrid Items(IEnumerable<JsonElement> rows,string field){
  var stats=new Dictionary<string,int[]>();foreach(var r in rows){var obj=Get(r,field);if(obj.ValueKind!=JsonValueKind.Object)continue;foreach(var item in obj.EnumerateObject()){if(item.Name.StartsWith("_"))continue;var v=Arr(item.Value).ToArray();if(v.Length!=6||v.Any(x=>x.ValueKind!=JsonValueKind.Number))continue;int offered=v.Take(3).Sum(x=>x.GetInt32()),picked=v.Skip(3).Sum(x=>x.GetInt32());if(!stats.TryGetValue(item.Name,out var s))stats[item.Name]=s=new int[4];s[0]+=offered;s[1]+=picked;if(picked>0){s[2]++;if(Win(r))s[3]++;}}}
  if(field=="relic")return LocalizedGrid(stats.OrderByDescending(x=>x.Value[0]).Select(x=>new{名称=Localized(field,x.Key,"title"),出現=x.Value[0],明示スキップ=x.Value[1],ID=x.Key}).ToArray(),field);
- return LocalizedGrid(stats.OrderByDescending(x=>x.Value[1]).Select(x=>new{名称=Localized(field,x.Key,"title"),提示=x.Value[0],選択=x.Value[1],選択率=x.Value[0]>0?((double)x.Value[1]/x.Value[0]).ToString("P1"):"-",選択ラン勝率=x.Value[2]>0?((double)x.Value[3]/x.Value[2]).ToString("P1"):"-",選択ラン数=x.Value[2],ID=x.Key}).ToArray(),field);
+ return LocalizedGrid(stats.OrderByDescending(x=>x.Value[1]).Select(x=>new{名称=Localized(field,x.Key,"title"),提示=x.Value[0],選択=x.Value[1],選択率=x.Value[0]>0?(double?)x.Value[1]/x.Value[0]:null,選択ラン勝率=x.Value[2]>0?(double?)x.Value[3]/x.Value[2]:null,選択ラン数=x.Value[2],ID=x.Key}).ToArray(),field);
  }
  static string BatchLabel(JsonElement b){
  var date=DateTimeOffset.TryParse(Str(b,"created"),out var dt)?dt.ToOffset(TimeSpan.FromHours(9)).ToString("MM/dd HH:mm"):Str(b,"created");
