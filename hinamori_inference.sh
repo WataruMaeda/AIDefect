@@ -8,10 +8,12 @@ runs="${1:-5}"
 asc="${2:-0}"
 device="${3:-cpu}"
 ckpt="${4:-$root/upstream/weights/files_v6/ironclad_ema_v24782.pt}"
+exec 9>"$work.training.lock"
+flock -n 9 || { echo "雛森の学習または計測が実行中です"; exit 1; }
 test -f "$ckpt"
 test -x "$src/.venv/bin/python"
 export PATH="$HOME/.dotnet:$PATH"
-bash hinamori_probe.sh catalog v0.114.0
+bash hinamori_probe.sh catalog v0.114.0 9>&-
 # Copy Python sources so their repository-relative catalog and DLL paths
 # resolve to the same isolated engine, not the vanilla installation.
 rsync -a --checksum --exclude __pycache__ "$src/python/" "$work/python/"
@@ -27,13 +29,13 @@ fi
 export HINAMORI_BASELIB_DIR="$(realpath "$base")"
 export HINAMORI_MOD_DIR="$(realpath "$HINAMORI_MOD_DIR")"
 test -f "$HINAMORI_BASELIB_DIR/BaseLib.dll"
-out="$root/results/hinamori-transfer-$(date +%Y%m%d-%H%M%S)"
+out="${5:-$root/results/hinamori-transfer-$(date +%Y%m%d-%H%M%S)}"
 echo "Results: $out"
 "$src/.venv/bin/python" -I "$work/tools/ability_test.py" \
   --character HINAMORIMOD-HINAMORI_MOD --ckpt "$ckpt" \
   --asc "$asc-$asc" --runs "$runs" --envs 1 --device "$device" \
   --seed-prefix HINATRANS --out "$out" \
-  --req-extra '{"obs_format":28,"loop_cut":true,"stall_turns":20}'
+  --req-extra '{"obs_format":28,"loop_cut":true,"stall_turns":20}' 9>&-
 "$src/.venv/bin/python" - "$out" "$runs" <<'PY'
 import json, sys
 from pathlib import Path
