@@ -71,6 +71,16 @@ def main():
     base.mkdir(parents=True,exist_ok=True)
     with sqlite3.connect(ROOT/"results"/"runs.sqlite3") as db:
         db.execute("CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, character TEXT, asc INTEGER, requested INTEGER, completed INTEGER, wins INTEGER, status TEXT, path TEXT, model TEXT, created TEXT)")
+        if mode=="ai_report":
+            from ai_evaluation import read_evaluations
+            if character=="IRONCLAD": import_smoke(db)
+            bid=args[0] if args else ""
+            data=[]
+            for batch_id,path in db.execute("SELECT id,path FROM batches WHERE character=?",(character,)):
+                if bid and bid!=batch_id: continue
+                data.extend(dict(row,batch=batch_id) for row in read_evaluations(path,ENGINE))
+            print("AI_JSON:"+json.dumps(data,ensure_ascii=True))
+            return 0
         if mode=="report":
             if character=="IRONCLAD": import_smoke(db)
             batches=[]
@@ -114,7 +124,7 @@ def main():
         batch=uuid.uuid4().hex
         out=base/batch;out.mkdir()
         created=datetime.now(timezone.utc).isoformat()
-        cmd=[str(ENGINE/".venv/bin/python"),"-I","tools/ability_test.py","--character",character,"--ckpt",str(ckpt),"--asc",f"{asc}-{asc}","--runs",str(n),"--seed-prefix","TEST","--envs","1","--device",device,"--out",str(out),"--req-extra",json.dumps({"obs_format":28,"loop_cut":True,"stall_turns":20})]
+        cmd=[str(ENGINE/".venv/bin/python"),"-I",str(ROOT/"ai_evaluation.py"),"--character",character,"--ckpt",str(ckpt),"--asc",f"{asc}-{asc}","--runs",str(n),"--seed-prefix","TEST","--envs","1","--device",device,"--out",str(out),"--req-extra",json.dumps({"obs_format":28,"loop_cut":True,"stall_turns":20})]
         meta={"character":character,"asc":asc,"runs":n,"model":str(ckpt),"device":device,"game_version":"v0.114.0","command":cmd,"created":created}
         with ckpt.open("rb") as f: meta["model_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
         (out/"settings.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
