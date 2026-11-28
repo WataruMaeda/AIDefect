@@ -49,11 +49,13 @@ static class ModProbe
             }
             return null;
         };
+        var loaded=new List<Assembly>();
         foreach(var path in new[]{Path.Combine(BaseDir,"BaseLib.dll"),Path.Combine(BaseDir,"BaseLibCompatibilityHelper.dll"),Path.Combine(ModDir,"HinamoriMod.dll")})
         {
             if(!File.Exists(path)) continue;
             Console.WriteLine("[MOD] Loading "+path);
             var assembly=AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
+            loaded.Add(assembly);
             foreach(var type in assembly.GetTypes())
             foreach(var attr in type.GetCustomAttributesData().Where(a=>a.AttributeType.Name=="ModInitializerAttribute"))
             {
@@ -75,7 +77,14 @@ static class ModProbe
                 if(result is Task task) task.GetAwaiter().GetResult();
             }
         }
+        var getter=AccessTools.PropertyGetter(typeof(MegaCrit.Sts2.Core.Helpers.ReflectionHelper),"ModTypes") ?? throw new MissingMethodException("ReflectionHelper.ModTypes");
+        if(getter.ReturnType!=typeof(Type[])) throw new InvalidOperationException("Unexpected ModTypes return type");
+        ModTypes=loaded.SelectMany(a=>a.GetTypes()).Distinct().ToArray();
+        new Harmony("aid.headless.modtypes").Patch(getter,prefix:new HarmonyMethod(typeof(ModProbe),nameof(SupplyModTypes)));
+        Console.WriteLine("[MOD] Supplied "+ModTypes.Length+" mod types to game reflection");
     }
+    static Type[] ModTypes=Array.Empty<Type>();
+    public static bool SupplyModTypes(ref Type[] __result) { __result=ModTypes; return false; }
     public static IEnumerable<CodeInstruction> StripLogger(IEnumerable<CodeInstruction> instructions)
     {
         var code=instructions.ToList();
