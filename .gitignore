@@ -2,3 +2,7 @@
 /.venv/
 /out/
 __pycache__/
+/Manager/.vs/AIDefect.Manager
+/Manager/bin
+/.vs
+/Manager/obj

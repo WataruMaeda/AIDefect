@@ -1,0 +1,139 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+
+namespace AIDefect.Manager;
+public static class Program {
+ [STAThread] public static void Main()=>new Application().Run(new ManagerWindow());
+}
+public sealed class ManagerWindow:Window {
+ readonly DockPanel root=new(){Margin=new Thickness(20)};
+ readonly string[] ids={"IRONCLAD","SILENT","REGENT","NECROBINDER","DEFECT","HINAMORI"};
+ readonly string[] names={"アイアンクラッド","サイレント","リージェント","ネクロバインダー","ディフェクト","雛森桃"};
+ bool busy;
+ public ManagerWindow(){Title="AIDefect Manager";Width=1050;Height=800;MinWidth=650;MinHeight=550;Content=root;Home();Closing+=(_,e)=>{if(busy){e.Cancel=true;MessageBox.Show("処理終了後に閉じてください。");}};}
+ static Button Btn(string text,Action action){var b=new Button{Content=text,Padding=new Thickness(16,8,16,8),Margin=new Thickness(0,4,8,4)};b.Click+=(_,_)=>action();return b;}
+ static TextBlock Text(string s,double size=14)=>new(){Text=s,FontSize=size,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,4,0,4)};
+ StackPanel Page(string title,bool back=true){root.Children.Clear();var p=new StackPanel();DockPanel.SetDock(p,Dock.Top);root.Children.Add(p);if(back)p.Children.Add(Btn("メインメニュー",()=>{if(!busy)Home();}));p.Children.Add(Text(title,26));return p;}
+ ComboBox Characters(){var c=new ComboBox{ItemsSource=names,SelectedIndex=0,Margin=new Thickness(0,4,0,8)};return c;}
+ static ComboBox Choice(IEnumerable<string> items,int index=0)=>new(){ItemsSource=items,SelectedIndex=index,Margin=new Thickness(0,4,0,8)};
+ static void Field(StackPanel p,string name,Control c){p.Children.Add(Text(name));p.Children.Add(c);}
+ void Home(){var p=Page("AIDefect Manager",false);p.Children.Add(Btn("計測 — 自動ラン",Measure));p.Children.Add(Btn("結果確認 — 全体・個別",Results));}
+ ProcessStartInfo Command(params string[] args){var psi=new ProcessStartInfo("wsl.exe"){UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true,StandardOutputEncoding=System.Text.Encoding.UTF8,StandardErrorEncoding=System.Text.Encoding.UTF8};foreach(var a in new[]{"-d","Ubuntu-24.04","--cd","~","--exec","python3.12","AIDefect/manager.py"}.Concat(args))psi.ArgumentList.Add(a);return psi;}
+ void Measure(){
+ var p=Page("計測条件設定");var ch=Characters();var asc=Choice(Enumerable.Range(0,11).Select(i=>i.ToString()),10);var device=Choice(new[]{"cpu","cuda"});var runs=new TextBox{Text="100"};var model=new TextBox();
+ Field(p,"キャラクター",ch);Field(p,"アセンション",asc);Field(p,"ラン回数",runs);Field(p,"デバイス",device);Field(p,"信頼できるモデルのWSLパス（空欄で既定）",model);
+ p.Children.Add(Text("雛森はエンジン未対応。既定モデルはアイアンクラッドとネクロバインダー。"));
+ var status=Text("待機中");var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};Button? start=null;
+ start=Btn("計測開始",async ()=>{if(busy)return;if(!int.TryParse(runs.Text,out var n)||n<1||n>100000){MessageBox.Show("ラン回数は1〜100000");return;}busy=true;start!.IsEnabled=false;log.Clear();status.Text="計測中";
+ try{using var proc=new Process{StartInfo=Command("run",ids[ch.SelectedIndex],asc.Text,n.ToString(),device.Text,model.Text)};void Append(string? s){if(s!=null)Dispatcher.BeginInvoke(new Action(()=>{log.AppendText(s+Environment.NewLine);log.ScrollToEnd();}));}proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();status.Text=proc.ExitCode==0?"完了":"エラー "+proc.ExitCode;}catch(Exception ex){status.Text=ex.Message;}finally{busy=false;start.IsEnabled=true;}});
+ p.Children.Add(start);p.Children.Add(status);p.Children.Add(Btn("結果確認へ",()=>{if(!busy)Results();}));root.Children.Add(log);
+ }
+ static JsonElement Get(JsonElement e,string key)=>e.ValueKind==JsonValueKind.Object&&e.TryGetProperty(key,out var v)?v:default;
+ static string Str(JsonElement e,string key){var v=Get(e,key);return v.ValueKind==JsonValueKind.Undefined?"不明":v.ToString();}
+ static bool Win(JsonElement e)=>Get(e,"win").ValueKind==JsonValueKind.True;
+ static IEnumerable<JsonElement> Arr(JsonElement e)=>e.ValueKind==JsonValueKind.Array?e.EnumerateArray().ToArray():Array.Empty<JsonElement>();
+ static DataGrid MakeGrid(object rows)=>new(){ItemsSource=(System.Collections.IEnumerable)rows,AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false};
+ static TabItem Tab(string name,object content)=>new(){Header=name,Content=content};
+ static readonly Dictionary<string,Dictionary<string,string>> Localization=new();
+ static Dictionary<string,string> Locale(string file){
+ if(Localization.TryGetValue(file,out var cached))return cached;
+ var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+ var dir=new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+ while(dir!=null&&!System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName,"localization","Base")))dir=dir.Parent;
+ if(dir!=null)foreach(var source in new[]{"Base","HinamoriMod"}){
+ var path=System.IO.Path.Combine(dir.FullName,"localization",source,file+".json");
+ if(!System.IO.File.Exists(path))continue;
+ try{var data=JsonSerializer.Deserialize<Dictionary<string,string>>(System.IO.File.ReadAllText(path));if(data!=null)foreach(var pair in data)result[pair.Key]=pair.Value;}
+ catch(Exception ex){Debug.WriteLine($"Localization: {path}: {ex.Message}");}
+ }
+ return Localization[file]=result;
+ }
+ static string Localized(string field,string id,string suffix){
+ var files=field=="cards"?new[]{"cards"}:field=="relic"?new[]{"relics"}:new[]{"ancients","relics","events","cards"};
+ var keys=new List<string>{id};var dot=id.IndexOf('.');if(dot>=0)keys.Add(id[(dot+1)..]);
+ foreach(var file in files)foreach(var key in keys)if(Locale(file).TryGetValue(key+"."+suffix,out var value))return value;
+ return suffix=="title"?id:"";
+ }
+ static DataGrid LocalizedGrid(object rows,string field){
+ var grid=MakeGrid(rows);
+ grid.AutoGeneratingColumn+=(_,e)=>{if((e.PropertyName=="選択率"||e.PropertyName=="選択ラン勝率")&&e.Column is DataGridBoundColumn column){column.Binding=new System.Windows.Data.Binding(e.PropertyName){StringFormat="P1",TargetNullValue="-"};column.SortMemberPath=e.PropertyName;column.CanUserSort=true;}};
+ grid.Sorting+=(_,e)=>{
+ var key=e.Column.SortMemberPath;
+ if(key!="選択率"&&key!="選択ラン勝率")return;
+ e.Handled=true;
+ var direction=e.Column.SortDirection==System.ComponentModel.ListSortDirection.Ascending?System.ComponentModel.ListSortDirection.Descending:System.ComponentModel.ListSortDirection.Ascending;
+ var view=System.Windows.Data.CollectionViewSource.GetDefaultView(grid.ItemsSource);
+ using(view.DeferRefresh()){view.SortDescriptions.Clear();view.SortDescriptions.Add(new System.ComponentModel.SortDescription(key,direction));}
+ foreach(var col in grid.Columns)col.SortDirection=null;
+ e.Column.SortDirection=direction;
+ };
+ grid.LoadingRow+=(_,e)=>{
+ var id=e.Row.Item.GetType().GetProperty("ID")?.GetValue(e.Row.Item)?.ToString()??"";
+ var desc=Localized(field,id,"description");
+ e.Row.ToolTip=string.IsNullOrEmpty(desc)?id:System.Text.RegularExpressions.Regex.Replace(desc,@"\[/?[a-zA-Z_]+(?:=[^\]]+)?\]","")+"\n（数値変数は原文のまま）\n"+id;
+ };
+ return grid;
+ }
+ static DataGrid Items(IEnumerable<JsonElement> rows,string field){
+ var stats=new Dictionary<string,int[]>();foreach(var r in rows){var obj=Get(r,field);if(obj.ValueKind!=JsonValueKind.Object)continue;foreach(var item in obj.EnumerateObject()){if(item.Name.StartsWith("_"))continue;var v=Arr(item.Value).ToArray();if(v.Length!=6||v.Any(x=>x.ValueKind!=JsonValueKind.Number))continue;int offered=v.Take(3).Sum(x=>x.GetInt32()),picked=v.Skip(3).Sum(x=>x.GetInt32());if(!stats.TryGetValue(item.Name,out var s))stats[item.Name]=s=new int[4];s[0]+=offered;s[1]+=picked;if(picked>0){s[2]++;if(Win(r))s[3]++;}}}
+ if(field=="relic")return LocalizedGrid(stats.OrderByDescending(x=>x.Value[0]).Select(x=>new{名称=Localized(field,x.Key,"title"),出現=x.Value[0],明示スキップ=x.Value[1],ID=x.Key}).ToArray(),field);
+ return LocalizedGrid(stats.OrderByDescending(x=>x.Value[1]).Select(x=>new{名称=Localized(field,x.Key,"title"),提示=x.Value[0],選択=x.Value[1],選択率=x.Value[0]>0?(double?)x.Value[1]/x.Value[0]:null,選択ラン勝率=x.Value[2]>0?(double?)x.Value[3]/x.Value[2]:null,選択ラン数=x.Value[2],ID=x.Key}).ToArray(),field);
+ }
+ static string BatchLabel(JsonElement b){
+ var date=DateTimeOffset.TryParse(Str(b,"created"),out var dt)?dt.ToOffset(TimeSpan.FromHours(9)).ToString("MM/dd HH:mm"):Str(b,"created");
+ var rows=Arr(Get(b,"rows")).ToArray();var wins=rows.Count(Win);
+ return $"{date}　A{Str(b,"asc")}　{rows.Length}ラン・{wins}勝";
+ }
+ static StackPanel Overview(JsonElement[] rows){
+ var p=new StackPanel{Margin=new Thickness(16)};int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);
+ var cards=new System.Windows.Controls.Primitives.UniformGrid{Columns=4};
+ foreach(var item in new[]{("ラン回数",rows.Length.ToString()),("勝利",wins.ToString()),("敗北",loss.ToString()),("勝率",wins+loss>0?((double)wins/(wins+loss)).ToString("P1"):"-")}){
+ var card=new StackPanel{Margin=new Thickness(8),Background=Brushes.WhiteSmoke};card.Children.Add(Text(item.Item1));card.Children.Add(Text(item.Item2,32));cards.Children.Add(card);}
+ p.Children.Add(cards);p.Children.Add(Text("アセンション別の勝率",20));
+ foreach(var group in rows.GroupBy(r=>Str(r,"asc")).OrderBy(g=>int.TryParse(g.Key,out var a)?a:99)){
+ int n=group.Count(r=>Get(r,"win").ValueKind is JsonValueKind.True or JsonValueKind.False),w=group.Count(Win);double rate=n>0?100.0*w/n:0;
+ p.Children.Add(Text($"A{group.Key}　{w}/{n}勝　{rate:F1}%"));p.Children.Add(new ProgressBar{Minimum=0,Maximum=100,Value=rate,Height=16,Margin=new Thickness(0,0,0,10)});}
+ if(rows.Length==0)p.Children.Add(Text("計測データなし"));
+ if(rows.Select(r=>Str(r,"asc")).Distinct().Count()>1)p.Children.Add(Text("※ 異なるアセンションを合算しています。比較には個別の勝率を使用してください。"));
+ return p;
+ }
+ static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));t.Items.Add(Tab("カード",Items(rows,"cards")));t.Items.Add(Tab("古代人の選択",Items(rows,"ancient")));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
+ static double? Score(JsonElement r)=>Get(r,"score").ValueKind==JsonValueKind.Number?Get(r,"score").GetDouble():null;
+ UIElement AiPage(string character,string batchId,int asc){
+ var panel=new DockPanel();var top=new StackPanel{Margin=new Thickness(8)};DockPanel.SetDock(top,Dock.Top);panel.Children.Add(top);
+ top.Children.Add(Text("カード報酬のAI評価（行動確率。勝率ではありません）",18));
+ var status=Text("読み込みボタンでリプレイを集計します。旧データは上位候補のみ記録されているため、未記録の評価は集計しません。");
+ var tabs=new TabControl();Button? load=null;
+ load=Btn("AI評価を読み込む",async ()=>{
+ if(busy)return;busy=true;load!.IsEnabled=false;status.Text="読み込み中";
+ try{
+ using var proc=Process.Start(Command("ai_report",character,batchId))!;
+ var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();
+ var output=await stdout;var errors=await stderr;if(proc.ExitCode!=0)throw new Exception(errors);
+ var line=output.Split('\n').LastOrDefault(x=>x.StartsWith("AI_JSON:"))??throw new Exception("AI評価データなし");
+ using var doc=JsonDocument.Parse(line["AI_JSON:".Length..]);
+ var rows=Arr(doc.RootElement.Clone()).Where(r=>asc<0||Str(r,"asc")==asc.ToString()).ToArray();
+ tabs.Items.Clear();
+ var summary=rows.GroupBy(r=>Str(r,"id")).Select(g=>{
+ var scores=g.Select(Score).Where(x=>x.HasValue).Select(x=>x!.Value*100).ToArray();
+ return new{名称=Localized("cards",g.Key,"title"),提示=g.Count(),評価記録数=scores.Length,平均AI評価=scores.Length>0?Math.Round(scores.Average(),2):(double?)null,最大AI評価=scores.Length>0?Math.Round(scores.Max(),2):(double?)null,最小AI評価=scores.Length>0?Math.Round(scores.Min(),2):(double?)null,選択=g.Count(r=>Get(r,"selected").ValueKind==JsonValueKind.True),ID=g.Key};
+ }).OrderByDescending(x=>x.平均AI評価).ToArray();
+ DataGrid PercentGrid(object data){var grid=new DataGrid{IsReadOnly=true,CanUserAddRows=false,AutoGenerateColumns=true};grid.AutoGeneratingColumn+=(_,e)=>{if(e.PropertyName.Contains("AI評価")&&e.Column is DataGridBoundColumn col){col.Binding=new System.Windows.Data.Binding(e.PropertyName){StringFormat="0.00'%'",TargetNullValue="-"};col.SortMemberPath=e.PropertyName;col.CanUserSort=true;}};grid.ItemsSource=(System.Collections.IEnumerable)data;return grid;}
+ tabs.Items.Add(Tab("カード別評価",PercentGrid(summary)));
+ tabs.Items.Add(Tab("個別選択",PercentGrid(rows.Select(r=>new{Seed=Str(r,"seed"),A=Str(r,"asc"),Act=Str(r,"act"),階層=Str(r,"floor"),判断番号=Str(r,"step"),名称=Localized("cards",Str(r,"id"),"title"),AI評価=Score(r)*100,選択=Get(r,"selected").ValueKind==JsonValueKind.True?"○":"",記録=Get(r,"complete").ValueKind==JsonValueKind.True?"全候補":"上位のみ",計測ID=Str(r,"batch")}).ToArray())));
+ status.Text=rows.Length==0?"AI評価データなし":$"カード候補 {rows.Length}件 / 評価記録 {rows.Count(r=>Score(r).HasValue)}件。旧リプレイの平均は記録済み候補のみ。"+(string.IsNullOrWhiteSpace(errors)?"":" 一部読み込み警告あり。");
+ }catch(Exception ex){status.Text=ex.Message;}finally{busy=false;load.IsEnabled=true;}
+ });top.Children.Add(load);top.Children.Add(status);panel.Children.Add(tabs);return panel;
+ }
+ void Results(){
+ Localization.Clear();
+ var p=Page("結果確認");var ch=Characters();Field(p,"キャラクター",ch);var batch=new ComboBox{Margin=new Thickness(0,4,0,8)};Field(p,"計測結果（日時・難易度・ラン数）",batch);var asc=Choice(new[]{"全アセンション"}.Concat(Enumerable.Range(0,11).Select(i=>"A"+i)));Field(p,"アセンション",asc);var status=Text("");p.Children.Add(status);var tabs=new TabControl();root.Children.Add(tabs);JsonElement[] batches=Array.Empty<JsonElement>();bool loading=false;
+ void Render(){if(loading)return;var selected=batch.SelectedIndex;var rows=(selected>0?batches.Skip(selected-1).Take(1):batches).SelectMany(b=>Arr(Get(b,"rows"))).Where(r=>asc.SelectedIndex<=0||Str(r,"asc")== (asc.SelectedIndex-1).ToString()).ToArray();tabs.Items.Clear();tabs.Items.Add(Tab("全体結果",Stats(rows)));var list=new DataGrid{AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,ItemsSource=rows.Select((r,i)=>new RunEntry(i+1,Str(r,"seed"),Str(r,"asc"),Win(r)?"勝利":Get(r,"win").ValueKind==JsonValueKind.False?"敗北":"不明",Str(r,"pos"),Str(r,"version"))).ToArray()};var d=new DockPanel();var detail=new ContentControl();var open=Btn("選択したランの詳細",()=>{if(list.SelectedItem is RunEntry e){var r=rows[e.No-1];var dt=Stats(new[]{r});dt.Items.Add(Tab("元データ",new TextBox{Text=JsonSerializer.Serialize(r,new JsonSerializerOptions{WriteIndented=true}),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));detail.Content=dt;}});DockPanel.SetDock(open,Dock.Top);d.Children.Add(open);var split=new Grid();split.RowDefinitions.Add(new RowDefinition());split.RowDefinitions.Add(new RowDefinition());split.Children.Add(list);System.Windows.Controls.Grid.SetRow(detail,1);split.Children.Add(detail);d.Children.Add(split);tabs.Items.Add(Tab("ラン一覧・詳細",d));tabs.Items.Add(Tab("AI評価",AiPage(ids[ch.SelectedIndex],selected>0&&selected<=batches.Length?Str(batches[selected-1],"id"):"",asc.SelectedIndex-1)));}
+ async Task Load(){if(busy)return;busy=true;loading=true;ch.IsEnabled=false;status.Text="読み込み中";try{using var proc=Process.Start(Command("report",ids[ch.SelectedIndex]))!;var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();var output=await stdout;var error=await stderr;if(proc.ExitCode!=0)throw new Exception(error);var line=output.Split('\n').LastOrDefault(x=>x.StartsWith("REPORT_JSON:"))??throw new Exception("結果データなし");using var doc=JsonDocument.Parse(line["REPORT_JSON:".Length..]);batches=Arr(doc.RootElement.Clone()).ToArray();batch.ItemsSource=new[]{$"すべての計測結果（{batches.Sum(b=>Arr(Get(b,"rows")).Count())}ラン）"}.Concat(batches.Select(BatchLabel)).ToArray();batch.SelectedIndex=0;status.Text=batches.Length==0?"計測データなし":"読み込み完了";}catch(Exception ex){batches=Array.Empty<JsonElement>();batch.ItemsSource=null;status.Text=ex.Message;}finally{busy=false;loading=false;ch.IsEnabled=true;Render();}}
+ batch.SelectionChanged+=(_,_)=>Render();asc.SelectionChanged+=(_,_)=>Render();ch.SelectionChanged+=async (_,_)=>await Load();p.Children.Add(Btn("更新",async ()=>await Load()));_=Load();
+ }
+ public record RunEntry(int No,string Seed,string Asc,string 結果,string 到達情報,string Model);
+}
