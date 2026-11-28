@@ -5,6 +5,8 @@ root="$PWD"
 src="$root/upstream/game-v0.114.0"
 work="$root/.hinamori-probe"
 steps="${1:-2048}"
+export HINAMORI_ENVS="${HINAMORI_ENVS:-2}"
+[[ "$HINAMORI_ENVS" =~ ^([1-9]|1[0-6])$ ]] || exit 2
 device="${2:-cpu}"
 run_dir="${3:-$root/results/hinamori-training}"
 ckpt="${4:-$root/upstream/weights/files_v6/ironclad_ema_v24782.pt}"
@@ -84,10 +86,11 @@ else:
     previous = 0
     # Keep the pretrained weights and alignment metadata, not the old optimizer or counters.
     initial = {k: blob[k] for k in ("state","content_names","vocab_n","obs_format","catalog_version") if k in blob}
-    initial.update(version=0, progress=0.0, total_steps=0, phi_steps=0, config=cfg)
+    initial.update(version=0, progress=0.0, total_steps=0, phi_steps=0, config=cfg, obs_format=28)
     torch.save(initial, latest.with_suffix(".tmp"))
     os.replace(latest.with_suffix(".tmp"), latest)
 cfg.update(run_dir=str(run), actor_device=device, learner_device=device,
+           envs_per_actor=int(os.environ["HINAMORI_ENVS"]),
            total_steps=previous+steps, seed=int(cfg.get("seed",0))+1)
 (run/"launch.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 print(f"雛森 PPO: A0 / {previous} → {previous+steps} decisions / {device}", flush=True)
