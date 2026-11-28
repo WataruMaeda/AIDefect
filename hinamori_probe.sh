@@ -28,6 +28,8 @@ f.write_text(s.replace(anchor,"        ModProbe.Load();\n"+anchor+"\n        Mod
 PY
 cat > "$work/engine/Sts2Headless/ModProbe.cs" <<'CS'
 using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
 using System.Runtime.Loader;
 using MegaCrit.Sts2.Core.Models;
 namespace Sts2Headless;
@@ -59,10 +61,36 @@ static class ModProbe
                 var method=type.GetMethod(name,BindingFlags.Static|BindingFlags.Public|BindingFlags.NonPublic,null,Type.EmptyTypes,null)
                     ?? throw new MissingMethodException(type.FullName,name);
                 Console.WriteLine("[MOD] Initializing "+type.FullName+"."+name);
+                if(type.FullName=="BaseLib.BaseLibMain")
+                {
+                    new Harmony("aid.headless.baselib").Patch(method,transpiler:new HarmonyMethod(typeof(ModProbe),nameof(StripLogger)));
+                }
                 var result=method.Invoke(null,null);
                 if(result is Task task) task.GetAwaiter().GetResult();
             }
         }
+    }
+    public static IEnumerable<CodeInstruction> StripLogger(IEnumerable<CodeInstruction> instructions)
+    {
+        var code=instructions.ToList();
+        int removed=0;
+        for(int i=0;i+1<code.Count;i++)
+        {
+            if(code[i].opcode==OpCodes.Newobj && code[i].operand is ConstructorInfo ctor &&
+               ctor.DeclaringType?.FullName=="BaseLib.Patches.Utils.LogListener" &&
+               ctor.GetParameters().Length==0 &&
+               code[i+1].operand is MethodInfo call && call.Name=="AddLogger" &&
+               call.DeclaringType?.FullName=="Godot.OS" && call.IsStatic && call.GetParameters().Length==1 &&
+               call.ReturnType==typeof(void))
+            {
+                code[i].opcode=OpCodes.Nop;code[i].operand=null;
+                code[i+1].opcode=OpCodes.Nop;code[i+1].operand=null;
+                removed++;
+            }
+        }
+        if(removed!=1) throw new InvalidOperationException("Expected exactly one BaseLib logger initialization, found "+removed);
+        Console.WriteLine("[MOD] Skipped native Godot logger initialization");
+        return code;
     }
     public static void ListCharacters()
     {
