@@ -116,9 +116,15 @@ def main():
         asc,n,device,model=args
         asc,n=int(asc),int(n)
         if not 0<=asc<=10 or not 1<=n<=100000 or device not in ("cpu","cuda"): raise ValueError("Invalid settings")
-        if character=="HINAMORI":
+        if character=="HINAMORI" and not model:
+            import fcntl
             from hinamori_random import run_batch
-            return run_batch(db,ROOT,base,asc,n,device,model)
+            with (ROOT/".hinamori-probe.training.lock").open("a") as lock:
+                try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                except BlockingIOError: raise RuntimeError("雛森の学習または計測が実行中です")
+                return run_batch(db,ROOT,base,asc,n,device,model)
+        if character=="HINAMORI" and model=="@transfer":
+            model=str(ROOT/"upstream/weights/files_v6/ironclad_ema_v24782.pt")
         default=CHARACTERS[character]
         if not model and not default: raise ValueError("No bundled model for this character; specify a trusted checkpoint")
         ckpt=Path(model).expanduser().resolve() if model else ROOT/"upstream/weights/files_v6"/default
@@ -127,6 +133,8 @@ def main():
         out=base/batch;out.mkdir()
         created=datetime.now(timezone.utc).isoformat()
         cmd=[str(ENGINE/".venv/bin/python"),"-I",str(ROOT/"ai_evaluation.py"),"--character",character,"--ckpt",str(ckpt),"--asc",f"{asc}-{asc}","--runs",str(n),"--seed-prefix","TEST","--envs","1","--device",device,"--out",str(out),"--req-extra",json.dumps({"obs_format":28,"loop_cut":True,"stall_turns":20})]
+        if character=="HINAMORI":
+            cmd=["bash",str(ROOT/"hinamori_inference.sh"),str(n),str(asc),device,str(ckpt),str(out)]
         meta={"character":character,"asc":asc,"runs":n,"model":str(ckpt),"device":device,"game_version":"v0.114.0","command":cmd,"created":created}
         with ckpt.open("rb") as f: meta["model_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
         (out/"settings.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
@@ -147,7 +155,7 @@ def main():
                         try: row=json.loads(line)
                         except json.JSONDecodeError: continue
                         progress[0]+=1
-                        win=row.get("win")
+                        win=None if row.get("stuck") else row.get("win")
                         progress[1]+=int(win is True)
                         progress[2]+=int(win is False)
                         done,wins,losses=progress
@@ -161,7 +169,11 @@ def main():
         watcher.start()
         try:
             with (out/"console.log").open("w",encoding="utf-8") as log:
-                with subprocess.Popen(cmd,cwd=ENGINE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace") as p:
+                import os
+                env=os.environ.copy()
+                env.setdefault("STS2_DIR","/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2")
+                env["PYTHONUNBUFFERED"]="1"
+                with subprocess.Popen(cmd,env=env,cwd=ENGINE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace") as p:
                     for line in p.stdout:
                         print(japanese_log(line),end="",flush=True);log.write(line);log.flush()
                     code=p.wait()
@@ -174,11 +186,11 @@ def main():
                 for line in f.read_text(encoding="utf-8").splitlines():
                     try: rows.append(json.loads(line))
                     except json.JSONDecodeError: pass
-            completed=len(rows);wins=sum(r.get("win") is True for r in rows)
-            status="completed" if code==0 and completed==n else "incomplete"
+            completed=len(rows);wins=sum(r.get("win") is True and not r.get("stuck") for r in rows)
+            status="completed" if code==0 and completed==n and not any(r.get("stuck") for r in rows) else "incomplete"
             db.execute("UPDATE batches SET completed=?,wins=?,status=? WHERE id=?",(completed,wins,status,batch));db.commit()
             names=dict(zip(CHARACTERS,["アイアンクラッド","ネクロバインダー","サイレント","リージェント","ディフェクト","雛森桃"]))
-            losses=sum(r.get("win") is False for r in rows)
+            losses=sum(r.get("win") is False and not r.get("stuck") for r in rows)
             rate=f"{wins/(wins+losses):.1%}" if wins+losses else "-"
             print(f"【計測{'完了' if status=='completed' else '未完了'}】{names[character]} / A{asc} / {completed}/{n}ラン / {wins}勝 {losses}敗 / 勝率 {rate}",flush=True)
         return 0 if status=="completed" else 1
