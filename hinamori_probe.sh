@@ -15,6 +15,7 @@ work="$root/.hinamori-probe"
 mkdir -p "$work"
 # Copy source only; never change the normal evaluation engine.
 rsync -a --checksum --exclude bin --exclude obj "$src/engine/" "$work/engine/"
+export HINAMORI_LOCALE_DIR="$root/Manager/localization/HinamoriMod"
 export HINAMORI_PROBE_DATA="$work/userdata"
 export HINAMORI_MOD_DIR="$mod"
 export HINAMORI_BASELIB_DIR="$base"
@@ -26,6 +27,24 @@ s=f.read_text()
 anchor="        ModelDb.Init();"
 assert s.count(anchor)==1
 f.write_text(s.replace(anchor,"        ModProbe.Load();\n"+anchor+"\n        ModProbe.ListCharacters();"))
+f=p/"GameShim.cs"
+s=f.read_text()
+anchor='__result = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(VirtualFs.Map(path)))!;'
+assert s.count(anchor)==1
+f.write_text(s.replace(anchor,anchor+'''
+        var localeDir = Environment.GetEnvironmentVariable("HINAMORI_LOCALE_DIR");
+        if (!string.IsNullOrEmpty(localeDir))
+        {
+            var file = Path.Combine(localeDir, Path.GetFileName(path));
+            if (File.Exists(file))
+            {
+                var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file))!;
+                foreach (var entry in entries)
+                    if (entry.Key.StartsWith("HINAMORIMOD-", StringComparison.OrdinalIgnoreCase))
+                        __result.TryAdd(entry.Key, entry.Value);
+            }
+        }
+'''))
 f=p/"Program.cs"
 s=f.read_text()
 anchor="PlayOne(c, 10, pos.ElementAtOrDefault(2)"
