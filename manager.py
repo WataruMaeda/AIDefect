@@ -58,6 +58,19 @@ def main():
     base.mkdir(parents=True,exist_ok=True)
     with sqlite3.connect(ROOT/"results"/"runs.sqlite3") as db:
         db.execute("CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, character TEXT, asc INTEGER, requested INTEGER, completed INTEGER, wins INTEGER, status TEXT, path TEXT, model TEXT, created TEXT)")
+        if mode=="report":
+            if character=="IRONCLAD": import_smoke(db)
+            batches=[]
+            for bid,created,asc,requested,status,path,model in db.execute("SELECT id,created,asc,requested,status,path,model FROM batches WHERE character=? ORDER BY created DESC",(character,)):
+                rows=[]
+                for f in sorted(Path(path).glob("runs_s*.jsonl")):
+                    for line in f.read_text(encoding="utf-8").splitlines():
+                        try: item=json.loads(line)
+                        except json.JSONDecodeError: continue
+                        rows.append(item)
+                batches.append(dict(id=bid,created=created,asc=asc,requested=requested,status=status,model=model,rows=rows))
+            print("REPORT_JSON:"+json.dumps(batches,ensure_ascii=True))
+            return 0
         if mode=="history":
             if character=="IRONCLAD":
                 import_smoke(db)
