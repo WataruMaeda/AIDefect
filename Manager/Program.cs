@@ -37,10 +37,39 @@ public sealed class ManagerWindow:Window {
  static IEnumerable<JsonElement> Arr(JsonElement e)=>e.ValueKind==JsonValueKind.Array?e.EnumerateArray().ToArray():Array.Empty<JsonElement>();
  static DataGrid MakeGrid(object rows)=>new(){ItemsSource=(System.Collections.IEnumerable)rows,AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false};
  static TabItem Tab(string name,object content)=>new(){Header=name,Content=content};
+ static readonly Dictionary<string,Dictionary<string,string>> Localization=new();
+ static Dictionary<string,string> Locale(string file){
+ if(Localization.TryGetValue(file,out var cached))return cached;
+ var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+ var dir=new System.IO.DirectoryInfo(AppContext.BaseDirectory);
+ while(dir!=null&&!System.IO.Directory.Exists(System.IO.Path.Combine(dir.FullName,"localization","Base")))dir=dir.Parent;
+ if(dir!=null)foreach(var source in new[]{"Base","HinamoriMod"}){
+ var path=System.IO.Path.Combine(dir.FullName,"localization",source,file+".json");
+ if(!System.IO.File.Exists(path))continue;
+ try{var data=JsonSerializer.Deserialize<Dictionary<string,string>>(System.IO.File.ReadAllText(path));if(data!=null)foreach(var pair in data)result[pair.Key]=pair.Value;}
+ catch(Exception ex){Debug.WriteLine($"Localization: {path}: {ex.Message}");}
+ }
+ return Localization[file]=result;
+ }
+ static string Localized(string field,string id,string suffix){
+ var files=field=="cards"?new[]{"cards"}:field=="relic"?new[]{"relics"}:new[]{"ancients","relics","events","cards"};
+ var keys=new List<string>{id};var dot=id.IndexOf('.');if(dot>=0)keys.Add(id[(dot+1)..]);
+ foreach(var file in files)foreach(var key in keys)if(Locale(file).TryGetValue(key+"."+suffix,out var value))return value;
+ return suffix=="title"?id:"";
+ }
+ static DataGrid LocalizedGrid(object rows,string field){
+ var grid=MakeGrid(rows);
+ grid.LoadingRow+=(_,e)=>{
+ var id=e.Row.Item.GetType().GetProperty("ID")?.GetValue(e.Row.Item)?.ToString()??"";
+ var desc=Localized(field,id,"description");
+ e.Row.ToolTip=string.IsNullOrEmpty(desc)?id:System.Text.RegularExpressions.Regex.Replace(desc,@"\[/?[a-zA-Z_]+(?:=[^\]]+)?\]","")+"\n（数値変数は原文のまま）\n"+id;
+ };
+ return grid;
+ }
  static DataGrid Items(IEnumerable<JsonElement> rows,string field){
  var stats=new Dictionary<string,int[]>();foreach(var r in rows){var obj=Get(r,field);if(obj.ValueKind!=JsonValueKind.Object)continue;foreach(var item in obj.EnumerateObject()){if(item.Name.StartsWith("_"))continue;var v=Arr(item.Value).ToArray();if(v.Length!=6||v.Any(x=>x.ValueKind!=JsonValueKind.Number))continue;int offered=v.Take(3).Sum(x=>x.GetInt32()),picked=v.Skip(3).Sum(x=>x.GetInt32());if(!stats.TryGetValue(item.Name,out var s))stats[item.Name]=s=new int[4];s[0]+=offered;s[1]+=picked;if(picked>0){s[2]++;if(Win(r))s[3]++;}}}
- if(field=="relic")return MakeGrid(stats.OrderByDescending(x=>x.Value[0]).Select(x=>new{ID=x.Key,出現=x.Value[0],明示スキップ=x.Value[1]}).ToArray());
- return MakeGrid(stats.OrderByDescending(x=>x.Value[1]).Select(x=>new{ID=x.Key,提示=x.Value[0],選択=x.Value[1],選択率=x.Value[0]>0?((double)x.Value[1]/x.Value[0]).ToString("P1"):"-",選択ラン勝率=x.Value[2]>0?((double)x.Value[3]/x.Value[2]).ToString("P1"):"-",選択ラン数=x.Value[2]}).ToArray());
+ if(field=="relic")return LocalizedGrid(stats.OrderByDescending(x=>x.Value[0]).Select(x=>new{名称=Localized(field,x.Key,"title"),出現=x.Value[0],明示スキップ=x.Value[1],ID=x.Key}).ToArray(),field);
+ return LocalizedGrid(stats.OrderByDescending(x=>x.Value[1]).Select(x=>new{名称=Localized(field,x.Key,"title"),提示=x.Value[0],選択=x.Value[1],選択率=x.Value[0]>0?((double)x.Value[1]/x.Value[0]).ToString("P1"):"-",選択ラン勝率=x.Value[2]>0?((double)x.Value[3]/x.Value[2]).ToString("P1"):"-",選択ラン数=x.Value[2],ID=x.Key}).ToArray(),field);
  }
  static string BatchLabel(JsonElement b){
  var date=DateTimeOffset.TryParse(Str(b,"created"),out var dt)?dt.ToOffset(TimeSpan.FromHours(9)).ToString("MM/dd HH:mm"):Str(b,"created");
@@ -62,6 +91,7 @@ public sealed class ManagerWindow:Window {
  }
  static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));t.Items.Add(Tab("カード",Items(rows,"cards")));t.Items.Add(Tab("古代人の選択",Items(rows,"ancient")));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
  void Results(){
+ Localization.Clear();
  var p=Page("結果確認");var ch=Characters();Field(p,"キャラクター",ch);var batch=new ComboBox{Margin=new Thickness(0,4,0,8)};Field(p,"計測結果（日時・難易度・ラン数）",batch);var asc=Choice(new[]{"全アセンション"}.Concat(Enumerable.Range(0,11).Select(i=>"A"+i)));Field(p,"アセンション",asc);var status=Text("");p.Children.Add(status);var tabs=new TabControl();root.Children.Add(tabs);JsonElement[] batches=Array.Empty<JsonElement>();bool loading=false;
  void Render(){if(loading)return;var selected=batch.SelectedIndex;var rows=(selected>0?batches.Skip(selected-1).Take(1):batches).SelectMany(b=>Arr(Get(b,"rows"))).Where(r=>asc.SelectedIndex<=0||Str(r,"asc")== (asc.SelectedIndex-1).ToString()).ToArray();tabs.Items.Clear();tabs.Items.Add(Tab("全体結果",Stats(rows)));var list=new DataGrid{AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,ItemsSource=rows.Select((r,i)=>new RunEntry(i+1,Str(r,"seed"),Str(r,"asc"),Win(r)?"勝利":Get(r,"win").ValueKind==JsonValueKind.False?"敗北":"不明",Str(r,"pos"),Str(r,"version"))).ToArray()};var d=new DockPanel();var detail=new ContentControl();var open=Btn("選択したランの詳細",()=>{if(list.SelectedItem is RunEntry e){var r=rows[e.No-1];var dt=Stats(new[]{r});dt.Items.Add(Tab("元データ",new TextBox{Text=JsonSerializer.Serialize(r,new JsonSerializerOptions{WriteIndented=true}),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));detail.Content=dt;}});DockPanel.SetDock(open,Dock.Top);d.Children.Add(open);var split=new Grid();split.RowDefinitions.Add(new RowDefinition());split.RowDefinitions.Add(new RowDefinition());split.Children.Add(list);System.Windows.Controls.Grid.SetRow(detail,1);split.Children.Add(detail);d.Children.Add(split);tabs.Items.Add(Tab("ラン一覧・詳細",d));}
  async Task Load(){if(busy)return;busy=true;loading=true;ch.IsEnabled=false;status.Text="読み込み中";try{using var proc=Process.Start(Command("report",ids[ch.SelectedIndex]))!;var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();var output=await stdout;var error=await stderr;if(proc.ExitCode!=0)throw new Exception(error);var line=output.Split('\n').LastOrDefault(x=>x.StartsWith("REPORT_JSON:"))??throw new Exception("結果データなし");using var doc=JsonDocument.Parse(line["REPORT_JSON:".Length..]);batches=Arr(doc.RootElement.Clone()).ToArray();batch.ItemsSource=new[]{$"すべての計測結果（{batches.Sum(b=>Arr(Get(b,"rows")).Count())}ラン）"}.Concat(batches.Select(BatchLabel)).ToArray();batch.SelectedIndex=0;status.Text=batches.Length==0?"計測データなし":"読み込み完了";}catch(Exception ex){batches=Array.Empty<JsonElement>();batch.ItemsSource=null;status.Text=ex.Message;}finally{busy=false;loading=false;ch.IsEnabled=true;Render();}}
