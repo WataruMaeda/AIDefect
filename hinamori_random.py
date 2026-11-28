@@ -24,6 +24,7 @@ def run_batch(db,root,base,asc,n,device,model):
         if len(matches)!=1: raise ValueError("BASELIB_DIR を指定してください")
         base_dir=str(matches[0].parent.resolve())
     env.update(BASELIB_DIR=base_dir,HINAMORI_BASELIB_DIR=base_dir,HINAMORI_MOD_DIR=str(mod),HINAMORI_PROBE_DATA=str(root/".hinamori-probe/userdata"))
+    env["HINAMORI_LOCALE_DIR"]=str(root/"Manager/localization/HinamoriMod")
     batch=uuid.uuid4().hex
     out=base/batch
     out.mkdir()
