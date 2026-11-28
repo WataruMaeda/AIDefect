@@ -32,6 +32,7 @@ public sealed class ManagerWindow:Window {
  var game=new TextBox{Text="/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2"};
  Field(p,"モデル名（同じ名前で再開）",name);Field(p,"追加学習ステップ",steps);Field(p,"デバイス",device);Field(p,"並列環境数",envs);Field(p,"ゲームのWSLパス",game);
  var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};p.Children.Add(status);p.Children.Add(progress);
+ var metrics=Text("累計 — / 勝率 — / 平均到達階 —");var clock=Text("経過 00:00:00 / 残り —");p.Children.Add(metrics);p.Children.Add(clock);
  var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};
  var buttons=new WrapPanel();p.Children.Add(buttons);
  Button? start=null,stop=null,models=null;string active="";
@@ -39,19 +40,21 @@ public sealed class ManagerWindow:Window {
  if(busy)return;if(!long.TryParse(steps.Text,out var n)||n<1){MessageBox.Show("正のステップ数を指定してください");return;}
  if(!System.Text.RegularExpressions.Regex.IsMatch(name.Text,@"^[A-Za-z0-9_-]{1,64}$")){MessageBox.Show("モデル名は英数字・ハイフン・アンダースコアのみ");return;}
  active=name.Text;busy=true;start!.IsEnabled=false;stop!.IsEnabled=true;models!.IsEnabled=false;name.IsEnabled=false;log.Clear();progress.Value=0;status.Text="起動中";
- long? baseline=null;var watch=Stopwatch.StartNew();
+ long? baseline=null;long done=0;double speed=0;string result="";var watch=Stopwatch.StartNew();
+ steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=false;metrics.Text="学習準備中";
+ var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};timer.Tick+=(_,_)=>{clock.Text=$"経過 {watch.Elapsed:hh\\:mm\\:ss} / 残り "+(speed>0?TimeSpan.FromSeconds(Math.Min(31536000,Math.Max(0,n-done)/speed)).ToString(@"hh\:mm\:ss"):"計測中");};timer.Start();
  try{using var proc=new Process{StartInfo=TrainingCommand("train",active,n.ToString(),device.Text,envs.Text,game.Text)};
  void Append(string? line){if(line==null)return;Dispatcher.BeginInvoke(new Action(()=>{
- try{using var doc=JsonDocument.Parse(line);var e=doc.RootElement;if(Str(e,"state")=="progress"){
- var total=Get(e,"total_steps").GetInt64();if(baseline==null)baseline=Math.Max(0,total-(Get(e,"run_steps").ValueKind==JsonValueKind.Number?Get(e,"run_steps").GetInt64():0));
- var done=Math.Max(0,total-baseline.Value);progress.Value=Math.Min(100,100.0*done/n);var speed=Get(e,"sps").GetDouble();
- status.Text=$"Version {Str(e,"version")} / 累計 {total:N0} / 経過 {watch.Elapsed:hh\\:mm\\:ss} / {speed:F0} steps/s";
- }else if(Str(e,"state")=="finished"){status.Text=Str(e,"reason")+" / "+Str(e,"checkpoint");}
+ try{using var doc=JsonDocument.Parse(line);var e=doc.RootElement;var state=Str(e,"state");if(state=="target"){baseline=Get(e,"baseline").GetInt64();status.Text="学習データ収集・PPO更新中";}else if(state=="log"){var msg=Str(e,"message");if(msg.Contains("Determining projects"))status.Text="ゲームエンジンのビルド中";else if(msg.Contains("[MOD] Loading"))status.Text="MOD読み込み中";else if(msg.Contains("雛森 PPO"))status.Text="モデル読み込み・学習準備中";log.AppendText(msg+Environment.NewLine);log.ScrollToEnd();}else if(state=="metrics"){var w=Str(e,"run_win_rate");metrics.Text=$"直近バッチ勝率 {(double.TryParse(w,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var rate)?rate.ToString("P1"):"—")} / 平均到達階 {Str(e,"run_floor_mean")} / ラン数 {Str(e,"run_episodes")}";}else if(state=="progress"){
+ var total=Get(e,"total_steps").GetInt64();if(Get(e,"baseline").ValueKind==JsonValueKind.Number)baseline=Get(e,"baseline").GetInt64();
+ done=Math.Max(0,total-(baseline??total));progress.Value=Math.Min(100,100.0*done/n);speed=Get(e,"sps").GetDouble();
+ status.Text=$"Version {Str(e,"version")} / 累計 {total:N0} / 追加 {done:N0} / {n:N0} / {speed:F0} steps/s";
+ }else if(Str(e,"state")=="finished"){result=Str(e,"reason");log.AppendText("保存先: "+Str(e,"checkpoint")+Environment.NewLine);}
  }catch(JsonException){}catch(InvalidOperationException){}
- log.AppendText(line+Environment.NewLine);log.ScrollToEnd();}));}
+ }));}
  proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();
- if(proc.ExitCode==0){progress.Value=100;status.Text="学習完了";}else status.Text="中断または異常終了 — manager.log を確認";
- }catch(Exception ex){status.Text=ex.Message;}finally{busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;}
+ if(proc.ExitCode==0){progress.Value=100;status.Text="学習完了 — "+status.Text;}else status.Text=string.IsNullOrWhiteSpace(result)?"中断または異常終了 — 詳細ログを確認":result;
+ }catch(Exception ex){status.Text=ex.Message;}finally{timer.Stop();clock.Text=$"経過 {watch.Elapsed:hh\\:mm\\:ss}";steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=true;busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;}
  });
  stop=Btn("中断・保存",async ()=>{try{using var proc=Process.Start(TrainingCommand("stop",active))!;await proc.WaitForExitAsync();status.Text="中断要求送信";}catch(Exception ex){status.Text=ex.Message;}});stop.IsEnabled=false;
  models=Btn("保存済みモデル一覧",async ()=>{if(busy)return;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var error=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await error);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).Select(e=>new{モデル=Str(e,"name"),Version=Str(e,"version"),ステップ=Str(e,"total_steps"),パス=Str(e,"path")}).ToArray();var w=new Window{Title="保存済みモデル",Width=850,Height=400,Owner=this,Content=MakeGrid(rows)};w.ShowDialog();}catch(Exception ex){status.Text=ex.Message;}});
