@@ -45,6 +45,26 @@ f.write_text(s.replace(anchor,anchor+'''
             }
         }
 '''))
+# Validate required game state explicitly instead of suppressing nullable warnings.
+def replace_once(file, old, new):
+    f=p/file
+    s=f.read_text()
+    if s.count(old)!=1:
+        raise RuntimeError(f"Unexpected upstream source: {file}: {old}")
+    f.write_text(s.replace(old,new))
+
+replace_once("Engine/UiFlows.cs",
+    "RelicCmd.Obtain(relic, r.player)",
+    'RelicCmd.Obtain(relic, r.player ?? throw new InvalidOperationException("Relic award has no recipient"))')
+replace_once("Engine/RunSession.cs",
+    "MerchantCardEntry c => c.CreationResult.Card,",
+    'MerchantCardEntry c => (c.CreationResult ?? throw new InvalidOperationException("Stocked merchant card has no creation result")).Card,')
+replace_once("Engine/RunSession.cs",
+    "MerchantCardEntry c => c.CreationResult.Card.Id.Entry,",
+    'MerchantCardEntry c => (c.CreationResult ?? throw new InvalidOperationException("Stocked merchant card has no creation result")).Card.Id.Entry,')
+replace_once("Engine/Obs/Events.cs",
+    "var pots = fp.Owner.Potions.ToList();",
+    "if (fp.Owner is not { } owner) return (0, 0);\n            var pots = owner.Potions.ToList();")
 f=p/"Program.cs"
 s=f.read_text()
 anchor="PlayOne(c, 10, pos.ElementAtOrDefault(2)"
