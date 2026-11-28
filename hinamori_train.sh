@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+root="$PWD"
+src="$root/upstream/game-v0.114.0"
+work="$root/.hinamori-probe"
+steps="${1:-2048}"
+device="${2:-cpu}"
+run_dir="${3:-$root/results/hinamori-training}"
+ckpt="${4:-$root/upstream/weights/files_v6/ironclad_ema_v24782.pt}"
+[[ "$steps" =~ ^[1-9][0-9]*$ ]] || exit 2
+[[ "$device" == cpu || "$device" == cuda ]] || exit 2
+mkdir -p "$run_dir"
+run_dir="$(realpath "$run_dir")"
+exec 9>"$work.training.lock"
+flock -n 9 || { echo "Training already running"; exit 1; }
+test -x "$src/.venv/bin/python"
+export PATH="$HOME/.dotnet:$PATH"
+bash hinamori_probe.sh catalog v0.114.0
+# Copy Python sources so their repository-relative catalog and DLL paths
+# resolve to the same isolated engine, not the vanilla installation.
+rsync -a --checksum --exclude __pycache__ "$src/python/" "$work/python/"
+mkdir -p "$work/tools"
+cp "$src/tools/ability_test.py" "$work/tools/"
+export HINAMORI_LOCALE_DIR="$root/Manager/localization/HinamoriMod"
+export HINAMORI_PROBE_DATA="$work/userdata"
+export HINAMORI_MOD_DIR="$STS2_DIR/mods/HinamoriMod"
+base="${BASELIB_DIR:-}"
+if [[ -z "$base" ]]; then
+  base="$(find "$STS2_DIR/../../workshop/content/2868840" -name BaseLib.dll -printf '%h\n' | head -n 1)"
+fi
+export HINAMORI_BASELIB_DIR="$(realpath "$base")"
+export HINAMORI_MOD_DIR="$(realpath "$HINAMORI_MOD_DIR")"
+test -f "$HINAMORI_BASELIB_DIR/BaseLib.dll"
+"$src/.venv/bin/python" - "$work" "$run_dir" "$ckpt" "$steps" "$device" <<'PY'
+import sys, json, os
+from pathlib import Path
+import torch
+work, run, source = map(Path, sys.argv[1:4])
+steps, device = int(sys.argv[4]), sys.argv[5]
+if device == "cuda" and not torch.cuda.is_available():
+    raise SystemExit("CUDA is unavailable")
+def replace(path, old, new):
+    p = work / "python" / path
+    s = p.read_text()
+    if s.count(old) != 1:
+        raise RuntimeError(f"Unexpected upstream source: {path}: {old}")
+    p.write_text(s.replace(old, new))
+char = "HINAMORIMOD-HINAMORI_MOD"
+# Full-run only: do not invent a synthetic combat curriculum or card pools.
+replace("sts2rl/actor.py",
+    "cur = CombatCurriculum(cat, CurriculumConfig.for_character(cfg.character), seed=cfg.seed * 1000 + rank)",
+    "cur = CombatCurriculum(cat, CurriculumConfig(character=cfg.character, ascension=0, pool='__unused__', relic_pools=(), potion_pools=()), seed=cfg.seed * 1000 + rank) if cfg.character == 'HINAMORIMOD-HINAMORI_MOD' and cfg.run_fraction == 1.0 else CombatCurriculum(cat, CurriculumConfig.for_character(cfg.character), seed=cfg.seed * 1000 + rank)")
+replace("sts2rl/actor.py", '"ascension": 10, "seed": f"R{rank}_',
+    '"ascension": (0 if cfg.character == "HINAMORIMOD-HINAMORI_MOD" else 10), "seed": f"R{rank}_')
+replace("sts2rl/actor.py", "req.update(cfg.cut_flags())",
+    'if cfg.character == "HINAMORIMOD-HINAMORI_MOD": req["obs_format"] = 28\n            req.update(cfg.cut_flags())')
+replace("sts2env/protocol.py", "return FORMAT_BY_CHARACTER.get(character, FORMAT_VERSION)",
+    'return 28 if character == "HINAMORIMOD-HINAMORI_MOD" else FORMAT_BY_CHARACTER.get(character, FORMAT_VERSION)')
+# Abort rather than train on an engine error masquerading as defeat.
+replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)",
+    'if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and final.stuck:\n            raise RuntimeError("Hinamori run stuck; inspect stuck.jsonl and engine logs")\n        win = _finish(cfg, t, final, out_queue, rank)')
+latest = run / "latest.pt"
+if latest.exists():
+    blob = torch.load(latest, map_location="cpu", weights_only=False)
+    if blob.get("config", {}).get("character") != char:
+        raise SystemExit("Not a Hinamori checkpoint")
+    if blob.get("obs_format") != 28:
+        raise SystemExit("Unexpected observation format")
+    cfg = dict(blob["config"])
+    previous = int(blob["total_steps"])
+else:
+    blob = torch.load(source, map_location="cpu", weights_only=False)
+    cfg = dict(model=blob["config"]["model"], character=char,
+        actors=1, envs_per_actor=2, run_fraction=1.0,
+        batch_steps=1024, minibatch=128, epochs=2, lr=3e-5,
+        opt_warmup=10, route_summary=True, loop_cut=True, stall_turns=20,
+        eval_runs=0, eval_combats=0, exam_every=0, save_every=1,
+        solver_share=0.0, solver_export_every_s=[0.0,0.0,0.0],
+        deck_over_coef=0.0, upgrade_coef=0.0, rare_coef=0.0,
+        relic_coef=0.0, phi_coef=0.0, train_bonus_hp=0,
+        engine="csharp", learner_bf16=False, learner_fast=False,
+        learner_compile=False, run_replay_frac=0.1)
+    previous = 0
+    # Keep the pretrained weights and alignment metadata, not the old optimizer or counters.
+    initial = {k: blob[k] for k in ("state","content_names","vocab_n","obs_format","catalog_version") if k in blob}
+    initial.update(version=0, progress=0.0, total_steps=0, phi_steps=0, config=cfg)
+    torch.save(initial, latest.with_suffix(".tmp"))
+    os.replace(latest.with_suffix(".tmp"), latest)
+cfg.update(run_dir=str(run), actor_device=device, learner_device=device,
+           total_steps=previous+steps, seed=int(cfg.get("seed",0))+1)
+(run/"launch.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+print(f"雛森 PPO: A0 / {previous} → {previous+steps} decisions / {device}", flush=True)
+PY
+"$src/.venv/bin/python" -I "$work/python/train_defect.py" --config "$run_dir/launch.json"
+echo "Checkpoint: $run_dir/latest.pt"
