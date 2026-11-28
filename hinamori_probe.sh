@@ -88,6 +88,22 @@ static class ModProbe
                 removed++;
             }
         }
+        int scripts=0;
+        foreach(var instruction in code)
+        {
+            if(instruction.opcode==OpCodes.Call && instruction.operand is MethodInfo method &&
+               method.DeclaringType?.FullName=="Godot.Bridge.ScriptManagerBridge" &&
+               method.Name=="LookupScriptsInAssembly" && method.IsStatic &&
+               method.ReturnType==typeof(void) && method.GetParameters().Length==1 &&
+               method.GetParameters()[0].ParameterType==typeof(Assembly))
+            {
+                instruction.opcode=OpCodes.Pop;
+                instruction.operand=null;
+                scripts++;
+            }
+        }
+        if(scripts!=1) throw new InvalidOperationException("Expected one Godot script registration, found "+scripts);
+        Console.WriteLine("[MOD] Skipped native Godot script registration");
         if(removed!=1) throw new InvalidOperationException("Expected exactly one BaseLib logger initialization, found "+removed);
         Console.WriteLine("[MOD] Skipped native Godot logger initialization");
         return code;
