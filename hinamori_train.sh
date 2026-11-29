@@ -89,6 +89,10 @@ if latest.exists():
     previous = int(blob["total_steps"])
 else:
     blob = torch.load(source, map_location="cpu", weights_only=False)
+    if blob.get("config", {}).get("character") not in (char, "IRONCLAD"):
+        raise SystemExit("Unsupported initial checkpoint character")
+    if blob.get("config", {}).get("character") == char and blob.get("obs_format") != 28:
+        raise SystemExit("Unexpected observation format")
     cfg = dict(model=blob["config"]["model"], character=char,
         actors=1, envs_per_actor=2, run_fraction=1.0,
         batch_steps=1024, minibatch=128, epochs=2, lr=3e-5,
