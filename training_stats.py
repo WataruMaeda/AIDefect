@@ -4,10 +4,74 @@ import time
 from collections import Counter
 from pathlib import Path
 
+# Observation-only checks: skip ambiguous transitions rather than inventing effects.
+FREE_POTIONS = {"ATTACK_POTION","SKILL_POTION","POWER_POTION","COLORLESS_POTION","LIQUID_MEMORIES","TOUCH_OF_INSANITY","OROBIC_ACID","BOTTLED_SONG"}
+
+def validate(cfg,t,final,vocab):
+    from sts2env.protocol import ActionKind, TokenKind, Zone, DecisionKind
+    def name(i):
+        return vocab[int(i)] if 0 <= int(i) < len(vocab) else ""
+    def hand(o):
+        result={}
+        for x,f in zip(o.tok_ints,o.tok_feats):
+            if x[0]!=TokenKind.POWER or name(x[1])!="CARDMOD:HINAMORI_CHANT": continue
+            j=int(x[3])
+            if 0<=j<len(o.tok_ints):
+                card=o.tok_ints[j]
+                if card[0]==TokenKind.CARD and card[2]==Zone.HAND and not f[3]:
+                    result.setdefault(name(card[1]),[]).append(float(f[0]))
+        return result
+    pending=None
+    warnings=[]
+    seen=set()
+    def warn(o,rule,target,expected,actual,step,potion=""):
+        key=(rule,o.floor,target,potion)
+        if key in seen: return
+        seen.add(key)
+        warnings.append(dict(date=time.strftime("%Y-%m-%dT%H:%M:%S%z"),version=t.version,seed=(t.req or {}).get("seed"),floor=o.floor,step=step,rule=rule,message=rule,target=target,expected=expected,actual=actual,potion=potion,run_id=str(t.gid)))
+    for step,(o,a) in enumerate(zip(t.obs,t.actions)):
+        if o.in_combat:
+            for x,f in zip(o.tok_ints,o.tok_feats):
+                n=name(x[1])
+                if x[0]==TokenKind.POWER and n=="POWER:HINAMORI_EMBER_STATE" and f[0]<0:
+                    warn(o,"火種が負数","火種","0以上",float(f[0]),step)
+                if x[0]==TokenKind.POWER and n=="CARDMOD:HINAMORI_CHANT" and f[0]<0:
+                    # Negative cost may be an intentional sentinel; do not flag it.
+                    continue
+        k,j,_,key=map(int,o.cand_ints[a,:4])
+        obj=name(o.tok_ints[j,1]) if 0<=j<len(o.tok_ints) else name(key)
+        if pending:
+            potion,before,floor,selected=pending
+            if not o.in_combat or o.floor!=floor:
+                pending=None
+            elif o.decision==DecisionKind.COMBAT:
+                after=hand(o)
+                for card,costs in after.items():
+                    added=len(costs)>len(before.get(card,[]))
+                    chosen=(potion=="TOUCH_OF_INSANITY" and card==selected and len(costs)==1)
+                    if (added or chosen) and costs and min(costs)>0:
+                        warn(o,"ポーション無料化後の詠唱コスト不一致",card,0,min(costs),step,potion)
+                pending=None
+            elif k==ActionKind.SELECT_CARD:
+                pending=(potion,before,floor,obj)
+        if k==ActionKind.USE_POTION and obj.removeprefix("POTION.") in FREE_POTIONS:
+            pending=(obj.removeprefix("POTION."),hand(o),o.floor,None)
+    if warnings:
+        with (Path(cfg.run_dir)/"training_warnings.jsonl").open("a",encoding="utf-8") as f:
+            for row in warnings: f.write(json.dumps(row,ensure_ascii=False)+"\n")
+        print(f"仕様検証警告：{len(warnings)}件（シード：{(t.req or {}).get('seed')}）",flush=True)
+
 def record(cfg,t,final,vocab,offers):
     from sts2env.protocol import ActionKind, TokenKind, Zone
     if final.stuck or not t.obs:
         return
+    try:
+        validate(cfg,t,final,vocab)
+    except Exception as exc:
+        with (Path(cfg.run_dir)/"validation_errors.log").open("a",encoding="utf-8") as f:
+            import traceback
+            traceback.print_exc(file=f)
+        print("仕様検証処理に失敗しました（調査用ログを参照）",flush=True)
     def name(i):
         return vocab[i] if 0 <= i < len(vocab) else str(i)
     plays, choices, gained, removed, upgrades, relics = (Counter() for _ in range(6))
