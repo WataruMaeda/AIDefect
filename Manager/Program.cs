@@ -201,7 +201,7 @@ public sealed class ManagerWindow:Window {
  return Localization[file]=result;
  }
  static string Localized(string field,string id,string suffix){
- var files=field=="cards"?new[]{"cards"}:field=="relic"?new[]{"relics"}:field=="monsters"?new[]{"monsters"}:new[]{"ancients","relics","events","cards"};
+ var files=field=="cards"?new[]{"cards"}:field=="relic"?new[]{"relics"}:field=="monsters"?new[]{"monsters"}:field=="encounters"?new[]{"encounters","monsters"}:new[]{"ancients","relics","events","cards"};
  var keys=new List<string>{id};var dot=id.IndexOf('.');if(dot>=0)keys.Add(id[(dot+1)..]);
  foreach(var file in files)foreach(var key in keys)if(Locale(file).TryGetValue(key+"."+suffix,out var value))return value;
  return suffix=="title"?id:"";
@@ -254,7 +254,30 @@ public sealed class ManagerWindow:Window {
  foreach(var r in rows){var obj=Get(r,key);if(obj.ValueKind!=JsonValueKind.Object)continue;foreach(var item in obj.EnumerateObject()){if(!item.Value.TryGetInt32(out var count))continue;if(!stats.TryGetValue(item.Name,out var s))stats[item.Name]=s=new int[3];s[0]+=count;s[1]++;if(Win(r))s[2]++;}}
  return LocalizedGrid(stats.OrderByDescending(x=>x.Value[0]).Select(x=>new{名称=Localized(field,x.Key,"title"),合計=x.Value[0],該当ラン数=x.Value[1],該当ラン勝率=x.Value[1]>0?(double?)x.Value[2]/x.Value[1]:null,ID=x.Key}).ToArray(),field);
  }
- static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));if(rows.Any(r=>Get(r,"final_cards").ValueKind==JsonValueKind.Object)){t.Items.Add(Tab("最終デッキ",Inventory(rows,"final_cards","cards")));t.Items.Add(Tab("カード使用回数",Inventory(rows,"card_uses","cards")));t.Items.Add(Tab("最終所持レリック",Inventory(rows,"final_relics","relic")));return t;}t.Items.Add(Tab("カード",Items(rows,"cards")));t.Items.Add(Tab("古代人の選択",Items(rows,"ancient")));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
+ static FrameworkElement MeasuredBattles(JsonElement[] rows){
+ var counts=new Dictionary<(int act,string room,string id),int[]>();
+ int covered=0;
+ foreach(var r in rows){
+ var cs=Arr(Get(r,"combats")).ToArray();if(cs.Length==0)continue;covered++;
+ for(int i=0;i<cs.Length;i++){
+ var c=cs[i];var key=(Get(c,"act").GetInt32()+1,Str(c,"room"),Str(c,"encounter"));
+ if(!counts.TryGetValue(key,out var v))counts[key]=v=new int[4];
+ v[0]++;
+ bool last=i==cs.Length-1&&Str(c,"floor")==Str(r,"floor")&&!Win(r);
+ if(last&&Get(r,"stuck").ValueKind==JsonValueKind.True)v[3]++;
+ else if(last)v[2]++;
+ else v[1]++;
+ }
+ }
+ long losses=counts.Values.Sum(v=>(long)v[2]);
+ double? P(int n,long d)=>d>0?Math.Round(100.0*n/d,2):(double?)null;
+ var panel=new DockPanel();
+ var note=Text($"戦闘記録あり：{covered}/{rows.Length}ラン（戦闘履歴のない計測は集計対象外）");
+ DockPanel.SetDock(note,Dock.Top);panel.Children.Add(note);
+ panel.Children.Add(MakeGrid(counts.Select(x=>new{敵編成=Localized("encounters",x.Key.id,"title"),章=x.Key.act,戦闘種別=x.Key.room switch{"Boss"=>"ボス","Elite"=>"エリート","Monster"=>"通常戦闘",_=>"その他"},遭遇=x.Value[0],勝利=x.Value[1],敗北=x.Value[2],結果不明=x.Value[3],敗北率_pct=P(x.Value[2],x.Value[1]+x.Value[2]),敗因構成比_pct=P(x.Value[2],losses),ID=x.Key.id}).OrderByDescending(x=>x.敗北率_pct).ToArray()));
+ return panel;
+ }
+ static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));t.Items.Add(Tab("敵・戦闘",MeasuredBattles(rows)));if(rows.Any(r=>Get(r,"final_cards").ValueKind==JsonValueKind.Object)){t.Items.Add(Tab("最終デッキ",Inventory(rows,"final_cards","cards")));t.Items.Add(Tab("カード使用回数",Inventory(rows,"card_uses","cards")));t.Items.Add(Tab("最終所持レリック",Inventory(rows,"final_relics","relic")));return t;}t.Items.Add(Tab("カード",Items(rows,"cards")));t.Items.Add(Tab("古代人の選択",Items(rows,"ancient")));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
  static double? Score(JsonElement r)=>Get(r,"score").ValueKind==JsonValueKind.Number?Get(r,"score").GetDouble():null;
  UIElement AiPage(string character,string batchId,int asc){
  var panel=new DockPanel();var top=new StackPanel{Margin=new Thickness(8)};DockPanel.SetDock(top,Dock.Top);panel.Children.Add(top);
