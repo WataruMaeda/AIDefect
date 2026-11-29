@@ -23,6 +23,7 @@ bash hinamori_probe.sh catalog v0.114.0 9>&-
 # Copy Python sources so their repository-relative catalog and DLL paths
 # resolve to the same isolated engine, not the vanilla installation.
 rsync -a --checksum --exclude __pycache__ "$src/python/" "$work/python/"
+cp "$root/training_stats.py" "$work/python/sts2rl/hinamori_stats.py"
 mkdir -p "$work/tools"
 cp "$src/tools/ability_test.py" "$work/tools/"
 export HINAMORI_LOCALE_DIR="$root/Manager/localization/HinamoriMod"
@@ -63,6 +64,7 @@ replace("sts2env/protocol.py", "return FORMAT_BY_CHARACTER.get(character, FORMAT
 # Abort rather than train on an engine error masquerading as defeat.
 replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)",
     'if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and final.stuck:\n            raise RuntimeError("Hinamori run stuck; inspect stuck.jsonl and engine logs")\n        win = _finish(cfg, t, final, out_queue, rank)')
+replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)", 'win = _finish(cfg, t, final, out_queue, rank)\n        if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and not final.stuck:\n            from .hinamori_stats import record\n            record(cfg, t, final, vocab, offer_counts)')
 latest = run / "latest.pt"
 if latest.exists():
     blob = torch.load(latest, map_location="cpu", weights_only=False)
@@ -92,7 +94,7 @@ else:
     os.replace(latest.with_suffix(".tmp"), latest)
 cfg.update(run_dir=str(run), actor_device=device, learner_device=device,
            envs_per_actor=int(os.environ["HINAMORI_ENVS"]),
-           total_steps=previous+steps, seed=int(cfg.get("seed",0))+1+int(os.environ.get("HINAMORI_RETRY_SEED_OFFSET","0")))
+           run_segment_steps=0, total_steps=previous+steps, seed=int(cfg.get("seed",0))+1+int(os.environ.get("HINAMORI_RETRY_SEED_OFFSET","0")))
 (run/"launch.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 print(f"雛森 PPO: A0 / {previous} → {previous+steps} decisions / {device}", flush=True)
 PY
