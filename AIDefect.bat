@@ -9,7 +9,10 @@ if not errorlevel 1 (
  echo AIDefectを終了してから再実行してください。
  goto :fail
 )
-git branch --show-current | findstr /X /L /C:"%BRANCH%" >nul || goto :branchfail
+set "CURRENT_BRANCH="
+for /f "delims=" %%B in ('git branch --show-current') do set "CURRENT_BRANCH=%%B"
+echo Windows側の現在のブランチ: %CURRENT_BRANCH%
+if not "%CURRENT_BRANCH%"=="%BRANCH%" goto :branchfail
 wsl.exe -d Ubuntu-24.04 --cd ~ --exec bash -c "cd AIDefect && test $(git branch --show-current) = feature/hinamori-training && flock -n .hinamori-probe.training.lock git pull --ff-only" || goto :fail
 echo Windows側を更新しています...
 git pull --ff-only || goto :fail
