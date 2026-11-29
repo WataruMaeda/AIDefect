@@ -45,6 +45,7 @@ public sealed class ManagerWindow:Window {
  var initialRefresh=Btn("初期モデル一覧更新",async ()=>{
  if(busy)return;busy=true;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await err);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).ToArray();initialPaths=new List<string>{""};initialPaths.AddRange(rows.Select(e=>Str(e,"path")));initial.ItemsSource=new[]{"アイアンクラッド（既定）"}.Concat(rows.Select(e=>$"{Str(e,"name")} / 第{Str(e,"version")}世代 / {Str(e,"total_steps")}ステップ")).ToArray();initial.SelectedIndex=0;}catch(Exception){MessageBox.Show("初期モデル一覧を取得できませんでした");}finally{busy=false;}
  });p.Children.Add(initialRefresh);
+ p.Dispatcher.BeginInvoke(new Action(()=>initialRefresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))),System.Windows.Threading.DispatcherPriority.Loaded);
  var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};p.Children.Add(status);p.Children.Add(progress);
  var metrics=Text("累計 — / 勝率 — / 平均到達階 —");var clock=Text("経過 00:00:00 / 残り —");p.Children.Add(metrics);p.Children.Add(clock);
  var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};
