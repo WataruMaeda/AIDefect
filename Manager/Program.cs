@@ -74,7 +74,29 @@ public sealed class ManagerWindow:Window {
  new Window{Title="学習エラー一覧",Width=1050,Height=600,Owner=this,Content=panel}.ShowDialog();
  }catch(Exception){MessageBox.Show("エラー履歴の表示に失敗しました");}
  });
- buttons.Children.Add(start);buttons.Children.Add(stop);buttons.Children.Add(models);buttons.Children.Add(errors);root.Children.Add(log);
+ buttons.Children.Add(start);buttons.Children.Add(stop);buttons.Children.Add(models);buttons.Children.Add(errors);
+ buttons.Children.Add(Btn("モデル詳細・学習履歴",async ()=>{
+ try{
+ using var proc=Process.Start(TrainingCommand("details",name.Text))!;
+ var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();
+ if(proc.ExitCode!=0){MessageBox.Show("学習統計を取得できませんでした");return;}
+ using var doc=JsonDocument.Parse(await output);var e=doc.RootElement;var st=Get(e,"status");
+ var tabs=new TabControl();var overview=new StackPanel{Margin=new Thickness(16)};
+ overview.Children.Add(Text($"モデル：{name.Text}",20));
+ overview.Children.Add(Text($"世代：{Str(st,"version")} / 累計学習ステップ：{Str(st,"total_steps")}"));
+ overview.Children.Add(Text($"記録済みラン：{Str(e,"runs")} / 勝利：{Str(e,"wins")} / 判断回数：{Str(e,"steps")}"));
+ var runs=Get(e,"runs").GetInt32();var wins=Get(e,"wins").GetInt32();
+ overview.Children.Add(Text("記録済みラン勝率："+(runs>0?((double)wins/runs).ToString("P1"):"未記録")));
+ overview.Children.Add(Text($"累計ラン所要時間（並列分を合算）：{Get(e,"seconds").GetDouble()/3600:F2} 時間 / 異常ラン：{Str(e,"errors")}"));
+ overview.Children.Add(Text("詳細統計は機能追加後の正常終了ランのみ。学習に採用されたサンプル数とは異なります。"));
+ tabs.Items.Add(Tab("基本情報",overview));
+ tabs.Items.Add(Tab("学習履歴",MakeGrid(Arr(Get(e,"history")).Select(x=>new{世代=Str(x,"version"),累計=Str(x,"total_steps"),ラン数=Str(x,"run_episodes"),勝率=Str(x,"run_win_rate"),平均到達階=Str(x,"run_floor_mean"),判断速度=Str(x,"sps")}).ToArray())));
+ tabs.Items.Add(Tab("カード",MakeGrid(Arr(Get(e,"cards")).Select(x=>new{名称=Localized("cards",Str(x,"id"),"title"),提示=Get(x,"offered").GetInt32(),報酬選択=Get(x,"picked").GetInt32(),使用選択=Get(x,"plays").GetInt32(),増加=Get(x,"gained").GetInt32(),減少=Get(x,"removed").GetInt32(),強化増分=Get(x,"upgrades").GetInt32(),ID=Str(x,"id")}).ToArray())));
+ tabs.Items.Add(Tab("レリック",MakeGrid(Arr(Get(e,"relics")).Select(x=>new{名称=Localized("relic",Str(x,"id"),"title"),取得観測=Get(x,"gained").GetInt32(),古代人提示=Get(x,"offered").GetInt32(),古代人選択=Get(x,"picked").GetInt32(),ID=Str(x,"id")}).ToArray())));
+ tabs.Items.Add(Tab("行動・イベント",MakeGrid(Arr(Get(e,"choices")).Select(x=>new{行動ID=Str(x,"id"),回数=Get(x,"count").GetInt32()}).ToArray())));
+ new Window{Title="モデル詳細・学習履歴",Width=1100,Height=650,Owner=this,Content=tabs}.ShowDialog();
+ }catch(Exception){MessageBox.Show("学習統計の表示に失敗しました");}
+ }));root.Children.Add(log);
  }
  void Measure(){
  var p=Page("計測条件設定");var ch=Characters();var asc=Choice(Enumerable.Range(0,11).Select(i=>i.ToString()),10);var device=Choice(new[]{"cpu","cuda"});var runs=new TextBox{Text="100"};var model=new TextBox();
