@@ -65,6 +65,19 @@ replace("sts2env/protocol.py", "return FORMAT_BY_CHARACTER.get(character, FORMAT
 replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)",
     'if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and final.stuck:\n            raise RuntimeError("Hinamori run stuck; inspect stuck.jsonl and engine logs")\n        win = _finish(cfg, t, final, out_queue, rank)')
 replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)", 'win = _finish(cfg, t, final, out_queue, rank)\n        if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and not final.stuck:\n            from .hinamori_stats import record\n            record(cfg, t, final, vocab, offer_counts)')
+replace("sts2rl/train.py", "    os.replace(tmp, path)\n\n\ndef params_finite", '''    os.replace(tmp, path)
+    if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and path.name == "latest.pt" and version > 0 and version % 100 == 0:
+        archive = path.parent / "checkpoints"
+        archive.mkdir(exist_ok=True)
+        dest = archive / f"v{version:06d}-s{total_steps}.pt"
+        try:
+            os.link(path, dest)
+            print(f"モデルを世代別保存：第{version}世代", flush=True)
+        except FileExistsError:
+            pass
+
+
+def params_finite''')
 latest = run / "latest.pt"
 if latest.exists():
     blob = torch.load(latest, map_location="cpu", weights_only=False)
