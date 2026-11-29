@@ -1,0 +1,73 @@
+"""Completed rollout statistics; separate from optimizer sample counts."""
+import json
+import time
+from collections import Counter
+from pathlib import Path
+
+def record(cfg,t,final,vocab,offers):
+    from sts2env.protocol import ActionKind, TokenKind, Zone
+    if final.stuck or not t.obs:
+        return
+    def name(i):
+        return vocab[i] if 0 <= i < len(vocab) else str(i)
+    plays, choices, gained, removed, upgrades, relics = (Counter() for _ in range(6))
+    previous_deck = previous_up = previous_relic = None
+    for o,a in zip(t.obs,t.actions):
+        k,j,_,key = map(int,o.cand_ints[a,:4])
+        obj = name(int(o.tok_ints[j,1])) if j >= 0 else name(key)
+        if k == ActionKind.PLAY_CARD: plays[obj] += 1
+        if k != ActionKind.PLAY_CARD:
+            choices[ActionKind(k).name+":"+obj] += 1
+        rel = Counter(name(int(x[1])) for x in o.tok_ints if x[0]==TokenKind.RELIC and x[2]==Zone.ALLY)
+        if previous_relic is not None: relics.update(rel-previous_relic)
+        previous_relic=rel
+        if not o.in_combat:
+            deck=Counter(); up=Counter()
+            for x,f in zip(o.tok_ints,o.tok_feats):
+                if x[0]==TokenKind.CARD and x[2]==Zone.DECK:
+                    n=name(int(x[1])); deck[n]+=1; up[n]+=int(f[3])
+            if deck:
+                if previous_deck is not None:
+                    gained.update(deck-previous_deck); removed.update(previous_deck-deck)
+                    for n in deck.keys() & previous_deck.keys():
+                        if deck[n]==previous_deck[n] and up[n]>previous_up[n]: upgrades[n]+=up[n]-previous_up[n]
+                previous_deck,previous_up=deck,up
+    row=dict(id=t.gid,version=t.version,seed=(t.req or {}).get("seed"),win=bool(final.victory),floor=int(final.floor),steps=len(t.actions),seconds=time.time()-t.t0,cards=offers(t.cards),ancient=offers(t.ancient),plays=dict(plays),choices=dict(choices),gained=dict(gained),removed=dict(removed),upgrades=dict(upgrades),relics=dict(relics))
+    with (Path(cfg.run_dir)/"completed_rollouts.jsonl").open("a",encoding="utf-8") as f:
+        f.write(json.dumps(row,ensure_ascii=False)+"\n")
+
+def report(folder):
+    rows=[]; seen=set()
+    path=folder/"completed_rollouts.jsonl"
+    if path.exists():
+        for line in path.open(encoding="utf-8"):
+            try: row=json.loads(line)
+            except ValueError: continue
+            if row["id"] not in seen:
+                seen.add(row["id"]); rows.append(row)
+    cards={}; relics={}; choices=Counter()
+    for row in rows:
+        for key in ("cards","plays","gained","removed","upgrades"):
+            for n,v in row[key].items():
+                if n.startswith("_"): continue
+                n=n.removeprefix("CARD.")
+                c=cards.setdefault(n,dict(id=n,offered=0,picked=0,plays=0,gained=0,removed=0,upgrades=0))
+                if key=="cards": c["offered"]+=sum(v[:3]); c["picked"]+=sum(v[3:])
+                else: c[key]+=v
+        for n,v in row["relics"].items():
+            n=n.removeprefix("RELIC.")
+            relics.setdefault(n,dict(id=n,gained=0,offered=0,picked=0))["gained"]+=v
+        for n,v in row["ancient"].items():
+            if n.startswith("_"): continue
+            c=relics.setdefault(n,dict(id=n,gained=0,offered=0,picked=0))
+            c["offered"]+=sum(v[:3]); c["picked"]+=sum(v[3:])
+        choices.update(row["choices"])
+    import re
+    history=[]
+    log=folder/"manager.log"
+    if log.exists():
+        for line in log.open(errors="replace"):
+            if line.startswith("time="):
+                m=dict(re.findall(r"(\w+)=([^\s]+)",line))
+                if "total_steps" in m: history.append({k:m.get(k,"") for k in ("version","total_steps","run_episodes","run_win_rate","run_floor_mean","sps")})
+    return dict(runs=len(rows),wins=sum(r["win"] for r in rows),steps=sum(r["steps"] for r in rows),seconds=sum(r["seconds"] for r in rows),cards=list(cards.values()),relics=list(relics.values()),choices=[dict(id=k,count=v) for k,v in choices.most_common()],history=history)
