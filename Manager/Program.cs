@@ -26,6 +26,15 @@ public sealed class ManagerWindow:Window {
  ProcessStartInfo TrainingCommand(params string[] args){
  var psi=Command();psi.ArgumentList[6]="AIDefect/training_manager.py";foreach(var a in args)psi.ArgumentList.Add(a);return psi;
  }
+ string ActionLabel(string id){
+ var parts=id.Split(':',2);var kind=parts[0];var obj=parts.Length>1?parts[1]:"";
+ var action=kind switch{"END_TURN"=>"ターン終了","LEAVE"=>"画面退出","TAKE_REWARD"=>"報酬取得","MAP_MOVE"=>"マップ移動","REST_OPTION"=>"休憩所","SELECT_CARD"=>"カード選択","EVENT_OPTION"=>"イベント選択","BUY"=>"購入","CARD_REWARD_ALT"=>"カード報酬の別選択","PICK_CARD_REWARD"=>"カード報酬取得","USE_POTION"=>"ポーション使用","DISCARD_POTION"=>"ポーション破棄","CONFIRM_SELECTION"=>"選択確定","PICK_RELIC"=>"レリック選択","SKIP_RELIC"=>"レリック見送り","PICK_BUNDLE"=>"カードセット選択","MINIGAME_CELL"=>"ミニゲーム選択",_=>"その他の行動"};
+ if(obj.StartsWith("CARD."))return action+"："+Localized("cards",obj.Substring(5),"title");
+ if(obj.StartsWith("RELIC."))return action+"："+Localized("relic",obj.Substring(6),"title");
+ if(obj.StartsWith("POTION."))return action+"："+Localized("potions",obj.Substring(7),"title");
+ var target=obj switch{"<pad>"=>"", "<unk>"=>"詳細不明","REWARD:CardReward"=>"カード報酬","REWARD:GoldReward"=>"ゴールド","MAPNODE:Monster"=>"通常戦闘","MAPNODE:Unknown"=>"不明の部屋","MAPNODE:RestSite"=>"休憩所","MAPNODE:Shop"=>"ショップ","MAPNODE:Elite"=>"エリート","MAPNODE:Treasure"=>"宝箱","MAPNODE:Boss"=>"ボス","MAPNODE:Ancient"=>"古代人","REST:HEAL"=>"休息","REST:SMITH"=>"強化","SHOP:CARD_REMOVAL"=>"カード削除","ALT:SKIP"=>"見送り",_=>"詳細未翻訳"};
+ return action+(target.Length>0?"："+target:"");
+ }
  void Training(){
  var p=Page("雛森 AI学習・モデル管理");
  var name=new TextBox{Text="hinamori-training"};var steps=new TextBox{Text="10000"};var device=Choice(new[]{"cpu","cuda"});var envs=Choice(Enumerable.Range(1,16).Select(i=>i.ToString()),1);
@@ -105,7 +114,7 @@ public sealed class ManagerWindow:Window {
  tabs.Items.Add(Tab("学習履歴",MakeGrid(Arr(Get(e,"history")).Select(x=>new{世代=Str(x,"version"),累計=Str(x,"total_steps"),ラン数=Str(x,"run_episodes"),勝率=Str(x,"run_win_rate"),平均到達階=Str(x,"run_floor_mean"),判断速度=Str(x,"sps")}).ToArray())));
  tabs.Items.Add(Tab("カード",MakeGrid(Arr(Get(e,"cards")).Select(x=>new{名称=Localized("cards",Str(x,"id"),"title"),提示=Get(x,"offered").GetInt32(),報酬選択=Get(x,"picked").GetInt32(),使用選択=Get(x,"plays").GetInt32(),増加=Get(x,"gained").GetInt32(),減少=Get(x,"removed").GetInt32(),強化増分=Get(x,"upgrades").GetInt32(),ID=Str(x,"id")}).ToArray())));
  tabs.Items.Add(Tab("レリック",MakeGrid(Arr(Get(e,"relics")).Select(x=>new{名称=Localized("relic",Str(x,"id"),"title"),取得観測=Get(x,"gained").GetInt32(),古代人提示=Get(x,"offered").GetInt32(),古代人選択=Get(x,"picked").GetInt32(),ID=Str(x,"id")}).ToArray())));
- tabs.Items.Add(Tab("行動・イベント",MakeGrid(Arr(Get(e,"choices")).Select(x=>new{行動ID=Str(x,"id"),回数=Get(x,"count").GetInt32()}).ToArray())));
+ tabs.Items.Add(Tab("行動・イベント",MakeGrid(Arr(Get(e,"choices")).Select(x=>new{行動=ActionLabel(Str(x,"id")),回数=Get(x,"count").GetInt32(),調査用ID=Str(x,"id")}).ToArray())));
  new Window{Title="モデル詳細・学習履歴",Width=1100,Height=650,Owner=this,Content=tabs}.ShowDialog();
  }catch(Exception){MessageBox.Show("学習統計の表示に失敗しました");}
  }));root.Children.Add(log);
