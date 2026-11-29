@@ -61,6 +61,33 @@ def validate(cfg,t,final,vocab):
             for row in warnings: f.write(json.dumps(row,ensure_ascii=False)+"\n")
         print(f"仕様検証警告：{len(warnings)}件（シード：{(t.req or {}).get('seed')}）",flush=True)
 
+def battle_records(observations, final, vocab):
+    """Observed initial enemy composition; only confirmed outcomes count."""
+    from sts2env.protocol import TokenKind, Zone
+    battles=[]
+    active=None
+    def finish(o):
+        nonlocal active
+        if active is None: return
+        if o.combats_won > active["before_wins"]:
+            active["outcome"]="win"
+        elif o.done and not o.victory and not o.stuck and o.hp<=0 and o.floor==active["floor"]:
+            active["outcome"]="loss"
+        else:
+            active["outcome"]="unknown"
+        active.pop("before_wins")
+        battles.append(active)
+        active=None
+    for o in observations:
+        if active is not None and (not o.in_combat or o.floor!=active["floor"] or o.act!=active["act"] or o.combats_won>active["before_wins"]):
+            finish(o)
+        if o.in_combat and active is None:
+            enemies=sorted(vocab[int(x[1])] for x in o.tok_ints if x[0]==TokenKind.CREATURE and x[2]==Zone.ENEMY and 0<=int(x[1])<len(vocab))
+            if enemies:
+                active=dict(id=" + ".join(enemies),act=int(o.act)+1,floor=int(o.floor),before_wins=int(o.combats_won),start_hp=int(o.hp))
+    finish(final)
+    return battles
+
 def record(cfg,t,final,vocab,offers):
     from sts2env.protocol import ActionKind, TokenKind, Zone
     if final.stuck or not t.obs:
@@ -97,6 +124,12 @@ def record(cfg,t,final,vocab,offers):
                         if deck[n]==previous_deck[n] and up[n]>previous_up[n]: upgrades[n]+=up[n]-previous_up[n]
                 previous_deck,previous_up=deck,up
     row=dict(id=t.gid,version=t.version,seed=(t.req or {}).get("seed"),win=bool(final.victory),floor=int(final.floor),steps=len(t.actions),seconds=time.time()-t.t0,cards=offers(t.cards),ancient=offers(t.ancient),plays=dict(plays),choices=dict(choices),gained=dict(gained),removed=dict(removed),upgrades=dict(upgrades),relics=dict(relics))
+    try:
+        row["battles"]=battle_records(t.obs,final,vocab)
+    except Exception:
+        import traceback
+        with (Path(cfg.run_dir)/"battle_stats_errors.log").open("a",encoding="utf-8") as f:
+            traceback.print_exc(file=f)
     with (Path(cfg.run_dir)/"completed_rollouts.jsonl").open("a",encoding="utf-8") as f:
         f.write(json.dumps(row,ensure_ascii=False)+"\n")
 
@@ -109,7 +142,13 @@ def report(folder):
             except ValueError: continue
             if row["id"] not in seen:
                 seen.add(row["id"]); rows.append(row)
-    cards={}; relics={}; choices=Counter()
+    cards={}; relics={}; choices=Counter(); battles={}
+    for row in rows:
+        for b in row.get("battles",[]):
+            c=battles.setdefault((b["act"],b["id"]),dict(id=b["id"],act=b["act"],encounters=0,wins=0,losses=0,unknown=0,start_hp_sum=0))
+            c["encounters"]+=1
+            c[{"win":"wins","loss":"losses","unknown":"unknown"}[b["outcome"]]]+=1
+            c["start_hp_sum"]+=b["start_hp"]
     for row in rows:
         for key in ("cards","plays","gained","removed","upgrades"):
             for n,v in row[key].items():
@@ -134,4 +173,4 @@ def report(folder):
             if line.startswith("time="):
                 m=dict(re.findall(r"(\w+)=([^\s]+)",line))
                 if "total_steps" in m: history.append({k:m.get(k,"") for k in ("version","total_steps","run_episodes","run_win_rate","run_floor_mean","sps")})
-    return dict(runs=len(rows),wins=sum(r["win"] for r in rows),steps=sum(r["steps"] for r in rows),seconds=sum(r["seconds"] for r in rows),cards=list(cards.values()),relics=list(relics.values()),choices=[dict(id=k,count=v) for k,v in choices.most_common()],history=history)
+    return dict(battle_runs=sum("battles" in r for r in rows),battles=list(battles.values()),runs=len(rows),wins=sum(r["win"] for r in rows),steps=sum(r["steps"] for r in rows),seconds=sum(r["seconds"] for r in rows),cards=list(cards.values()),relics=list(relics.values()),choices=[dict(id=k,count=v) for k,v in choices.most_common()],history=history)
