@@ -79,7 +79,7 @@ def battle_records(observations, final, vocab):
         battles.append(active)
         active=None
     for o in observations:
-        if active is not None and (not o.in_combat or o.floor!=active["floor"] or o.act!=active["act"] or o.combats_won>active["before_wins"]):
+        if active is not None and (not o.in_combat or o.floor!=active["floor"] or o.act+1!=active["act"] or o.combats_won>active["before_wins"]):
             finish(o)
         if o.in_combat and active is None:
             enemies=sorted(vocab[int(x[1])] for x in o.tok_ints if x[0]==TokenKind.CREATURE and x[2]==Zone.ENEMY and 0<=int(x[1])<len(vocab))
