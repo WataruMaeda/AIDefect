@@ -1,4 +1,6 @@
 import argparse
+import datetime
+import fcntl
 import json
 import os
 import re
@@ -26,79 +28,201 @@ def read_status(folder):
     except (OSError, ValueError):
         return {}
 
+def error_label(raw):
+    if "Ancient card was null" in raw:
+        return "古びた書物：取得対象の古代カードが設定されていません"
+    if "couldn't generate a valid card" in raw:
+        return "カード報酬：条件に合うカード候補が不足しています"
+    if "No selection screen prompt" in raw:
+        return "カード選択画面の情報が不足しています"
+    return "未分類のエンジン異常（調査用原文を参照）"
+
+def japanese(line):
+    if not line.strip():
+        return None
+    rules = [
+        ("Determining projects", "ゲームエンジンのビルド準備中"),
+        ("All projects are up-to-date", "依存関係は最新です"),
+        ("Build succeeded", "ビルド成功"),
+        ("Build FAILED", "ビルド失敗"),
+        ("Warning(s)", "警告件数：" + line.strip().split()[0]),
+        ("Error(s)", "エラー件数：" + line.strip().split()[0]),
+        ("Time Elapsed", "ビルド所要時間：" + line.split()[-1]),
+        ("[MOD] Loading", "MOD読み込み中：" + line.split("/")[-1]),
+        ("[MOD] Initializing", "MOD初期化中：" + line.split()[-1]),
+        ("[MOD] Redirected", "設定保存先を学習専用フォルダに変更"),
+        ("[MOD] Skipped native", "画面表示専用の初期化を省略"),
+        ("[MOD] Guarded", "古代人の終了会話の欠落対策を適用"),
+        ("[MOD] Supplied", "MODの型情報を登録"),
+        ("SentryGodotInitializer", "画面表示用の監視機能を省略"),
+        ("CUDA initialization", "GPUドライバーが古いためGPU初期化に警告が発生"),
+        ("CUDA is unavailable", "GPUを使用できません"),
+        ("Training already running", "別の学習または計測が実行中です"),
+        ("从检查点继续", "保存済みモデルから学習を再開"),
+        ("未来读数头", "将来予測用の最適化状態を復元"),
+        ("分类价值头", "価値推定モデルを準備"),
+        ("词表", "学習用の識別子一覧を更新"),
+        ("启动", "エンジン起動完了"),
+        ("Checkpoint:", "モデル保存完了"),
+        ("KeyboardInterrupt", "学習プロセスを中断"),
+    ]
+    for key, msg in rules:
+        if key in line:
+            return msg
+    if line.startswith("雛森 PPO"):
+        return line.replace("decisions", "判断ステップ").replace("cpu", "CPU").replace("cuda", "GPU")
+    if line.startswith("[CHAR]") or line.startswith("  File ") or line.startswith("Traceback") or line.lstrip().startswith("^"):
+        return None
+    if "Error" in line or "Exception" in line or "[ERROR]" in line:
+        return error_label(line)
+    return None
+
+def read_jsonl(path):
+    if not path.exists():
+        return []
+    rows = []
+    with path.open(errors="replace") as f:
+        for line in f:
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                pass
+    return rows
+
+def checkpoint_steps(folder):
+    path = folder / "latest.pt"
+    if not path.exists():
+        return 0
+    python = ROOT / "upstream/game-v0.114.0/.venv/bin/python"
+    result = subprocess.check_output([str(python), "-c",
+        "import torch,sys; print(int(torch.load(sys.argv[1],map_location='cpu',weights_only=False)['total_steps']))",
+        str(path)], stderr=subprocess.DEVNULL, text=True)
+    return int(result.strip())
+
 def supervise(args):
     folder = model_dir(args.name)
     folder.mkdir(parents=True, exist_ok=True)
+    with (folder / "supervisor.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            emit({"state":"finished","reason":"同じモデルの学習が実行中です"})
+            return 2
+        return recover(args, folder)
+
+def recover(args, folder):
     stop = folder / "stop.request"
     stop.unlink(missing_ok=True)
-    env = dict(os.environ, HINAMORI_ENVS=str(args.envs))
-    env["PYTHONUNBUFFERED"] = "1"
+    env = dict(os.environ, HINAMORI_ENVS=str(args.envs), PYTHONUNBUFFERED="1")
     env["PATH"] = str(Path.home()/".dotnet") + ":" + env.get("PATH", "")
-    # WSL noninteractive shells do not read bashrc.
-    if not env.get("STS2_DIR"):
-        env["STS2_DIR"] = args.game
-    old_status = read_status(folder)
-    old_stamp = old_status.get("time")
-    stuck = folder / "stuck.jsonl"
-    old_size = stuck.stat().st_size if stuck.exists() else 0
-    started = last = time.monotonic()
+    env.setdefault("STS2_DIR", args.game)
+    started = time.monotonic()
+    baseline = checkpoint_steps(folder)
+    target = baseline + args.steps
+    current = baseline
+    consecutive = failures = 0
     reason = ""
-    baseline = None
-    latest_metrics = {}
-    def relay(stream, log):
-        nonlocal baseline, latest_metrics
-        for line in stream:
-            log.write(line)
-            log.flush()
-            line = line.rstrip()
-            match = re.search(r"雛森 PPO: A0 / (\d+) → (\d+)", line)
-            if match:
-                baseline = int(match[1])
-                emit({"state":"target","baseline":baseline,"target":int(match[2])})
-            if line.startswith("time="):
-                latest_metrics = dict(re.findall(r"(\w+)=([^\s]+)", line))
-                emit({"state":"metrics", **{k:latest_metrics[k] for k in ("run_win_rate","run_floor_mean","run_episodes") if k in latest_metrics}})
-                emit({"state":"log","message":f"学習更新 Version {latest_metrics.get('version','?')} / 累計 {latest_metrics.get('total_steps','?')} / 勝率 {latest_metrics.get('run_win_rate','?')}"})
-            else:
-                emit({"state":"log","message":line})
-    with (folder / "manager.log").open("a") as log:
-        proc = subprocess.Popen(["bash", str(ROOT/"hinamori_train.sh"), str(args.steps), args.device, str(folder)], cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, start_new_session=True)
-        reader = threading.Thread(target=relay, args=(proc.stdout, log), daemon=True)
-        reader.start()
-        try:
-            while proc.poll() is None:
-                status = read_status(folder)
-                if status.get("time") != old_stamp:
-                    old_stamp = status.get("time")
-                    last = time.monotonic()
-                    emit({"state":"progress", **status, "baseline":baseline})
-                if stop.exists():
-                    reason = "ユーザーによる中断"
-                    break
-                if stuck.exists() and stuck.stat().st_size > old_size:
-                    reason = "エンジン異常: stuck.jsonl を確認"
-                    break
-                if time.monotonic()-last > args.timeout:
-                    reason = "進捗停止タイムアウト"
-                    break
-                time.sleep(1)
-        finally:
-            if proc.poll() is None:
-                os.killpg(proc.pid, signal.SIGINT)
+    stuck = folder / "stuck.jsonl"
+    errors = folder / "training_errors.jsonl"
+    engine = folder / "engine.log"
+    emit({"state":"target","baseline":baseline,"target":target})
+    try:
+        while current < target and not stop.exists():
+            before = current
+            old_rows = len(read_jsonl(stuck))
+            engine_offset = engine.stat().st_size if engine.exists() else 0
+            stamp = read_status(folder).get("time")
+            last = time.monotonic()
+            env["HINAMORI_RETRY_SEED_OFFSET"] = str(failures)
+            attempt_reason = ""
+            with (folder / "manager.log").open("a") as log:
+                proc = subprocess.Popen(["bash",str(ROOT/"hinamori_train.sh"),str(target-current),args.device,str(folder)],cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors="replace",bufsize=1,start_new_session=True)
+                def relay():
+                    for line in proc.stdout:
+                        log.write(line)
+                        log.flush()
+                        line = line.rstrip()
+                        if line.startswith("time="):
+                            m = dict(re.findall(r"(\w+)=([^\s]+)",line))
+                            emit({"state":"metrics",**{k:m[k] for k in ("run_win_rate","run_floor_mean","run_episodes") if k in m}})
+                            emit({"state":"log","message":f"学習更新 第{m.get('version','?')}世代 / 累計 {m.get('total_steps','?')} / 勝率 {m.get('run_win_rate','?')}"})
+                        else:
+                            msg = japanese(line)
+                            if msg: emit({"state":"log","message":msg})
+                reader = threading.Thread(target=relay,daemon=True)
+                reader.start()
                 try:
-                    proc.wait(timeout=60)
-                except subprocess.TimeoutExpired:
-                    os.killpg(proc.pid, signal.SIGKILL)
-                    proc.wait()
-            stop.unlink(missing_ok=True)
-        reader.join(timeout=5)
-        status = read_status(folder)
-        if status.get("time") != old_status.get("time"):
-            emit({"state":"progress", **status, "baseline":baseline})
-        if not reason and proc.returncode != 0:
-            reason = "学習プロセス異常終了（詳細ログ参照）"
-        emit({"state":"finished","reason":reason,"exit":proc.returncode,"elapsed":round(time.monotonic()-started),"checkpoint":str(folder/"latest.pt")})
-        return 0 if not reason and proc.returncode == 0 else 2
+                    while proc.poll() is None:
+                        status = read_status(folder)
+                        if status.get("time") != stamp:
+                            stamp = status.get("time")
+                            last = time.monotonic()
+                            emit({"state":"progress",**status,"baseline":baseline})
+                        if stop.exists():
+                            reason = "ユーザーによる中断"
+                            break
+                        if len(read_jsonl(stuck)) > old_rows:
+                            attempt_reason = "エンジン異常"
+                            break
+                        if time.monotonic()-last > args.timeout:
+                            attempt_reason = "進捗停止タイムアウト"
+                            break
+                        time.sleep(1)
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid,signal.SIGINT)
+                        try: proc.wait(timeout=60)
+                        except subprocess.TimeoutExpired:
+                            os.killpg(proc.pid,signal.SIGKILL)
+                            proc.wait()
+                    reader.join()
+                code = proc.returncode
+            current = checkpoint_steps(folder)
+            status = read_status(folder)
+            if status.get("total_steps") == current:
+                emit({"state":"progress",**status,"baseline":baseline})
+            new_rows = read_jsonl(stuck)[old_rows:]
+            if new_rows: attempt_reason = "エンジン異常"
+            if stop.exists(): reason = "ユーザーによる中断"
+            if not attempt_reason and code != 0 and not reason:
+                attempt_reason = "学習プロセス異常終了"
+            if attempt_reason:
+                failures += 1
+                consecutive = 1 if current > before else consecutive+1
+                raw = ""
+                if engine.exists():
+                    with engine.open("rb") as f:
+                        f.seek(min(engine_offset,engine.stat().st_size))
+                        raw = f.read().decode("utf-8",errors="replace")
+                details = []
+                for line in raw.splitlines():
+                    if line.startswith("[stuck-detail] "):
+                        try: details.append(json.loads(line[len("[stuck-detail] "):]))
+                        except ValueError: pass
+                for row in new_rows or [{}]:
+                    seed = row.get("req",{}).get("seed","")
+                    detail = next((d for d in reversed(details) if seed and seed in str(d.get("reset",""))),{})
+                    original = detail.get("error","")
+                    label = error_label(original) if new_rows else attempt_reason
+                    entry = {"date":datetime.datetime.now().astimezone().isoformat(),"message":label,"version":row.get("version",status.get("version")),"floor":row.get("floor"),"seed":seed,"steps":current,"original":original,"reproduction":row,"reason":attempt_reason}
+                    with errors.open("a",encoding="utf-8") as f:
+                        f.write(json.dumps(entry,ensure_ascii=False)+"\n")
+                    emit({"state":"log","message":"異常検知："+label})
+                if reason: break
+                if consecutive >= 3 or failures >= 20:
+                    reason = "異常回数の上限に達したため停止"
+                    break
+                emit({"state":"log","message":f"保存済みモデルから自動復旧します（異常 {failures} 回、累計 {current} ステップ）"})
+                continue
+            if reason: break
+            if current <= before:
+                reason = "保存済みステップが増加しなかったため停止"
+                break
+        if stop.exists() and not reason: reason = "ユーザーによる中断"
+    finally:
+        stop.unlink(missing_ok=True)
+    emit({"state":"finished","reason":reason,"exit":0 if not reason else 2,"elapsed":round(time.monotonic()-started),"checkpoint":str(folder/"latest.pt"),"errors":failures,"total_steps":current})
+    return 0 if not reason and current >= target else 2
 
 def main():
     p = argparse.ArgumentParser()
@@ -113,12 +237,16 @@ def main():
     s = sub.add_parser("stop")
     s.add_argument("name")
     sub.add_parser("models")
+    e = sub.add_parser("errors")
+    e.add_argument("name")
     a = p.parse_args()
     if a.cmd == "train":
         if a.steps < 1: p.error("steps must be positive")
         return supervise(a)
     if a.cmd == "stop":
         (model_dir(a.name)/"stop.request").touch()
+    if a.cmd == "errors":
+        emit(read_jsonl(model_dir(a.name)/"training_errors.jsonl"))
     if a.cmd == "models":
         emit([{"name":f.parent.name,"path":str(f),"bytes":f.stat().st_size,**read_status(f.parent)} for f in sorted(RESULTS.glob("*/latest.pt"))])
     return 0
