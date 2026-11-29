@@ -70,6 +70,8 @@ def japanese(line):
     for key, msg in rules:
         if key in line:
             return msg
+    if line.startswith(("仕様検証警告：","仕様検証処理に失敗しました")):
+        return line
     if line.startswith("モデルを世代別保存："):
         return line
     if line.startswith("雛森 PPO"):
@@ -298,6 +300,8 @@ def main():
     sub.add_parser("models")
     archive = sub.add_parser("archive")
     archive.add_argument("name")
+    w = sub.add_parser("warnings")
+    w.add_argument("name")
     e = sub.add_parser("errors")
     e.add_argument("name")
     d = sub.add_parser("details")
@@ -313,6 +317,8 @@ def main():
         folder = model_dir(a.name)
         sessions=read_jsonl(folder/"training_sessions.jsonl")
         emit({**report(folder),"status":read_status(folder),"errors":len(read_jsonl(folder/"stuck.jsonl")),"sessions":sessions,"elapsed_total":sum(x.get("elapsed",0) for x in sessions)})
+    if a.cmd == "warnings":
+        emit(read_jsonl(model_dir(a.name)/"training_warnings.jsonl"))
     if a.cmd == "errors":
         emit(read_jsonl(model_dir(a.name)/"training_errors.jsonl"))
     if a.cmd == "archive":
