@@ -239,12 +239,18 @@ def main():
     sub.add_parser("models")
     e = sub.add_parser("errors")
     e.add_argument("name")
+    d = sub.add_parser("details")
+    d.add_argument("name")
     a = p.parse_args()
     if a.cmd == "train":
         if a.steps < 1: p.error("steps must be positive")
         return supervise(a)
     if a.cmd == "stop":
         (model_dir(a.name)/"stop.request").touch()
+    if a.cmd == "details":
+        from training_stats import report
+        folder = model_dir(a.name)
+        emit({**report(folder),"status":read_status(folder),"errors":len(read_jsonl(folder/"stuck.jsonl"))})
     if a.cmd == "errors":
         emit(read_jsonl(model_dir(a.name)/"training_errors.jsonl"))
     if a.cmd == "models":
