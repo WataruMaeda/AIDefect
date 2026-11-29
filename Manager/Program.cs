@@ -135,7 +135,11 @@ public sealed class ManagerWindow:Window {
  return new{開始日時=Str(x,"started_at"),終了日時=Str(x,"ended_at"),実行時間=$"{(long)d.TotalHours:00}:{d.Minutes:00}:{d.Seconds:00}",目標ステップ=Number("requested"),追加ステップ=delta,平均速度=Math.Round(delta/Math.Max(1,elapsed),2),異常回数=Str(x,"errors"),終了理由=Str(x,"reason")};
  }).ToArray())));
  tabs.Items.Add(Tab("学習履歴",MakeGrid(Arr(Get(e,"history")).Select(x=>new{世代=Str(x,"version"),累計=Str(x,"total_steps"),ラン数=Str(x,"run_episodes"),勝率=Str(x,"run_win_rate"),平均到達階=Str(x,"run_floor_mean"),判断速度=Str(x,"sps")}).ToArray())));
- tabs.Items.Add(Tab("カード",MakeGrid(Arr(Get(e,"cards")).Select(x=>new{名称=Localized("cards",Str(x,"id"),"title"),提示=Get(x,"offered").GetInt32(),報酬選択=Get(x,"picked").GetInt32(),使用選択=Get(x,"plays").GetInt32(),増加=Get(x,"gained").GetInt32(),減少=Get(x,"removed").GetInt32(),強化増分=Get(x,"upgrades").GetInt32(),ID=Str(x,"id")}).ToArray())));
+ var cardRows=Arr(Get(e,"cards")).ToArray();
+ double? CardPercent(int count,long total)=>total>0?Math.Round(100.0*count/total,2):(double?)null;
+ long CardTotal(string key)=>cardRows.Sum(x=>(long)Get(x,key).GetInt32());
+ var playTotal=CardTotal("plays");var gainTotal=CardTotal("gained");var removeTotal=CardTotal("removed");var upgradeTotal=CardTotal("upgrades");
+ tabs.Items.Add(Tab("カード",MakeGrid(cardRows.Select(x=>new{名称=Localized("cards",Str(x,"id"),"title"),提示=Get(x,"offered").GetInt32(),報酬選択=Get(x,"picked").GetInt32(),報酬選択率_pct=CardPercent(Get(x,"picked").GetInt32(),Get(x,"offered").GetInt32()),使用選択=Get(x,"plays").GetInt32(),使用構成比_pct=CardPercent(Get(x,"plays").GetInt32(),playTotal),増加=Get(x,"gained").GetInt32(),増加構成比_pct=CardPercent(Get(x,"gained").GetInt32(),gainTotal),減少=Get(x,"removed").GetInt32(),減少構成比_pct=CardPercent(Get(x,"removed").GetInt32(),removeTotal),強化増分=Get(x,"upgrades").GetInt32(),強化構成比_pct=CardPercent(Get(x,"upgrades").GetInt32(),upgradeTotal),ID=Str(x,"id")}).ToArray())));
  tabs.Items.Add(Tab("レリック",MakeGrid(Arr(Get(e,"relics")).Select(x=>new{名称=Localized("relic",Str(x,"id"),"title"),取得観測=Get(x,"gained").GetInt32(),古代人提示=Get(x,"offered").GetInt32(),古代人選択=Get(x,"picked").GetInt32(),ID=Str(x,"id")}).ToArray())));
  tabs.Items.Add(Tab("行動・イベント",MakeGrid(Arr(Get(e,"choices")).Select(x=>new{行動=ActionLabel(Str(x,"id")),回数=Get(x,"count").GetInt32(),調査用ID=Str(x,"id")}).ToArray())));
  new Window{Title="モデル詳細・学習履歴",Width=1100,Height=650,Owner=this,Content=tabs}.ShowDialog();
