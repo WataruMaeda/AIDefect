@@ -97,6 +97,21 @@ public sealed class ManagerWindow:Window {
  }catch(Exception){MessageBox.Show("エラー履歴の表示に失敗しました");}
  });
  buttons.Children.Add(start);buttons.Children.Add(stop);buttons.Children.Add(models);buttons.Children.Add(errors);
+ buttons.Children.Add(Btn("学習警告一覧",async ()=>{
+ try{
+ using var proc=Process.Start(TrainingCommand("warnings",name.Text))!;
+ var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();
+ if(proc.ExitCode!=0){MessageBox.Show("警告履歴を取得できませんでした");return;}
+ using var doc=JsonDocument.Parse(await output);var entries=Arr(doc.RootElement).Select(e=>e.Clone()).ToArray();
+ var rows=entries.Select(e=>new{発生日時=Str(e,"date"),世代=Str(e,"version"),階層=Str(e,"floor"),内容=Str(e,"message"),対象=Localized("cards",Str(e,"target"),"title"),期待値=Str(e,"expected"),実際値=Str(e,"actual"),シード=Str(e,"seed")}).ToArray();
+ var panel=new DockPanel();var top=Text($"保存済み警告 {rows.Length} 件（仕様不一致の疑い）");DockPanel.SetDock(top,Dock.Top);panel.Children.Add(top);
+ var detail=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,Height=140,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+ var grid=MakeGrid(rows);grid.SelectionChanged+=(_,_)=>{int i=Array.IndexOf((Array)rows,grid.SelectedItem);if(i>=0)detail.Text=JsonSerializer.Serialize(entries[i],new JsonSerializerOptions{WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping});};
+ var copy=Btn("全警告の調査情報をコピー",()=>Clipboard.SetText(JsonSerializer.Serialize(entries,new JsonSerializerOptions{WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping})));
+ DockPanel.SetDock(copy,Dock.Bottom);panel.Children.Add(copy);DockPanel.SetDock(detail,Dock.Bottom);panel.Children.Add(detail);panel.Children.Add(grid);
+ new Window{Title="学習警告一覧",Width=1100,Height=600,Owner=this,Content=panel}.ShowDialog();
+ }catch(Exception){MessageBox.Show("警告履歴の表示に失敗しました");}
+ }));
  buttons.Children.Add(Btn("モデル詳細・学習履歴",async ()=>{
  try{
  using var proc=Process.Start(TrainingCommand("details",name.Text))!;
