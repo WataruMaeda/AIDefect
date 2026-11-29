@@ -70,6 +70,8 @@ def japanese(line):
     for key, msg in rules:
         if key in line:
             return msg
+    if line.startswith("モデルを世代別保存："):
+        return line
     if line.startswith("雛森 PPO"):
         return line.replace("decisions", "判断ステップ").replace("cpu", "CPU").replace("cuda", "GPU")
     if line.startswith("[CHAR]") or line.startswith("  File ") or line.startswith("Traceback") or line.lstrip().startswith("^"):
@@ -158,8 +160,6 @@ def recover(args, folder, session):
     env["PATH"] = str(Path.home()/".dotnet") + ":" + env.get("PATH", "")
     env.setdefault("STS2_DIR", args.game)
     started = time.monotonic()
-    archived = archive_checkpoint(folder)
-    if archived: emit({"state":"log","message":f"学習前モデルを保存：第{archived['version']}世代"})
     baseline = checkpoint_steps(folder)
     target = baseline + args.steps
     current = baseline
@@ -221,8 +221,6 @@ def recover(args, folder, session):
                             proc.wait()
                     reader.join()
                 code = proc.returncode
-            archived = archive_checkpoint(folder)
-            if archived: emit({"state":"log","message":f"モデルを世代別保存：第{archived['version']}世代"})
             current = checkpoint_steps(folder)
             session.update(total_steps=current)
             status = read_status(folder)
