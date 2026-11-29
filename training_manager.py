@@ -1,5 +1,6 @@
 import argparse
 import datetime
+import uuid
 import fcntl
 import json
 import os
@@ -108,9 +109,25 @@ def supervise(args):
         except BlockingIOError:
             emit({"state":"finished","reason":"同じモデルの学習が実行中です"})
             return 2
-        return recover(args, folder)
+        started = time.monotonic()
+        tz = datetime.timezone(datetime.timedelta(hours=9))
+        session = {"id":uuid.uuid4().hex,"started_at":datetime.datetime.now(tz).isoformat(timespec="seconds"),"requested":args.steps,"device":args.device,"envs":args.envs}
+        emit({"state":"log","message":"学習開始日時："+session["started_at"]})
+        try:
+            return recover(args, folder, session)
+        except BaseException:
+            session.setdefault("reason","管理処理の異常終了")
+            raise
+        finally:
+            session["ended_at"] = datetime.datetime.now(tz).isoformat(timespec="seconds")
+            session["elapsed"] = round(time.monotonic()-started,3)
+            session.setdefault("reason","終了状態不明")
+            with (folder/"training_sessions.jsonl").open("a",encoding="utf-8") as out:
+                out.write(json.dumps(session,ensure_ascii=False)+"\n")
+            emit({"state":"log","message":"学習終了日時："+session["ended_at"]})
+            emit({"state":"log","message":"今回の実行時間："+str(datetime.timedelta(seconds=round(session["elapsed"])))})
 
-def recover(args, folder):
+def recover(args, folder, session):
     stop = folder / "stop.request"
     stop.unlink(missing_ok=True)
     env = dict(os.environ, HINAMORI_ENVS=str(args.envs), PYTHONUNBUFFERED="1")
@@ -120,6 +137,7 @@ def recover(args, folder):
     baseline = checkpoint_steps(folder)
     target = baseline + args.steps
     current = baseline
+    session.update(baseline=baseline,target=target,total_steps=baseline)
     consecutive = failures = 0
     reason = ""
     stuck = folder / "stuck.jsonl"
@@ -178,6 +196,7 @@ def recover(args, folder):
                     reader.join()
                 code = proc.returncode
             current = checkpoint_steps(folder)
+            session.update(total_steps=current)
             status = read_status(folder)
             if status.get("total_steps") == current:
                 emit({"state":"progress",**status,"baseline":baseline})
@@ -221,6 +240,7 @@ def recover(args, folder):
         if stop.exists() and not reason: reason = "ユーザーによる中断"
     finally:
         stop.unlink(missing_ok=True)
+    session.update(reason=reason or "正常完了",errors=failures,total_steps=current)
     emit({"state":"finished","reason":reason,"exit":0 if not reason else 2,"elapsed":round(time.monotonic()-started),"checkpoint":str(folder/"latest.pt"),"errors":failures,"total_steps":current})
     return 0 if not reason and current >= target else 2
 
@@ -250,7 +270,8 @@ def main():
     if a.cmd == "details":
         from training_stats import report
         folder = model_dir(a.name)
-        emit({**report(folder),"status":read_status(folder),"errors":len(read_jsonl(folder/"stuck.jsonl"))})
+        sessions=read_jsonl(folder/"training_sessions.jsonl")
+        emit({**report(folder),"status":read_status(folder),"errors":len(read_jsonl(folder/"stuck.jsonl")),"sessions":sessions,"elapsed_total":sum(x.get("elapsed",0) for x in sessions)})
     if a.cmd == "errors":
         emit(read_jsonl(model_dir(a.name)/"training_errors.jsonl"))
     if a.cmd == "models":
