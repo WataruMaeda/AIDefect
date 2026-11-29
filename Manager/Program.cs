@@ -40,6 +40,11 @@ public sealed class ManagerWindow:Window {
  var name=new TextBox{Text="hinamori-training"};var steps=new TextBox{Text="10000"};var device=Choice(new[]{"cpu","cuda"});var envs=Choice(Enumerable.Range(1,16).Select(i=>i.ToString()),1);
  var game=new TextBox{Text="/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2"};
  Field(p,"モデル名（同じ名前で再開）",name);Field(p,"追加学習ステップ",steps);Field(p,"デバイス",device);Field(p,"並列環境数",envs);Field(p,"ゲームのWSLパス",game);
+ var initial=Choice(new[]{"アイアンクラッド（既定）"});var initialPaths=new List<string>{""};
+ Field(p,"新規学習の初期モデル（既存名の再開時は無視）",initial);
+ var initialRefresh=Btn("初期モデル一覧更新",async ()=>{
+ if(busy)return;busy=true;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await err);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).ToArray();initialPaths=new List<string>{""};initialPaths.AddRange(rows.Select(e=>Str(e,"path")));initial.ItemsSource=new[]{"アイアンクラッド（既定）"}.Concat(rows.Select(e=>$"{Str(e,"name")} / 第{Str(e,"version")}世代 / {Str(e,"total_steps")}ステップ")).ToArray();initial.SelectedIndex=0;}catch(Exception){MessageBox.Show("初期モデル一覧を取得できませんでした");}finally{busy=false;}
+ });p.Children.Add(initialRefresh);
  var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};p.Children.Add(status);p.Children.Add(progress);
  var metrics=Text("累計 — / 勝率 — / 平均到達階 —");var clock=Text("経過 00:00:00 / 残り —");p.Children.Add(metrics);p.Children.Add(clock);
  var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};
@@ -48,6 +53,8 @@ public sealed class ManagerWindow:Window {
  start=Btn("学習開始・再開",async ()=>{
  if(busy)return;if(!long.TryParse(steps.Text,out var n)||n<1){MessageBox.Show("正のステップ数を指定してください");return;}
  if(!System.Text.RegularExpressions.Regex.IsMatch(name.Text,@"^[A-Za-z0-9_-]{1,64}$")){MessageBox.Show("モデル名は英数字・ハイフン・アンダースコアのみ");return;}
+ if(initial.SelectedIndex<0||initial.SelectedIndex>=initialPaths.Count){MessageBox.Show("初期モデルを選択してください");return;}
+ string initialPath=initialPaths[initial.SelectedIndex];initial.IsEnabled=initialRefresh.IsEnabled=false;
  active=name.Text;busy=true;start!.IsEnabled=false;stop!.IsEnabled=true;models!.IsEnabled=false;name.IsEnabled=false;log.Clear();progress.Value=0;status.Text="起動中";
  long? baseline=null;long done=0;double speed=0;string result="";var watch=Stopwatch.StartNew();var began=DateTime.Now;
  string Duration(TimeSpan d)=>$"{(long)d.TotalHours:00}:{d.Minutes:00}:{d.Seconds:00}";
@@ -57,7 +64,7 @@ public sealed class ManagerWindow:Window {
  var remaining=speed>0?TimeSpan.FromSeconds(Math.Min(31536000,Math.Max(0,n-done)/speed)):(TimeSpan?)null;
  clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 経過 {Duration(watch.Elapsed)} / 残り "+(remaining.HasValue?Duration(remaining.Value):"計測中")+(remaining.HasValue?$" / 終了予定 {DateTime.Now.Add(remaining.Value):yyyy/MM/dd HH:mm:ss}":"");
  };timer.Start();
- try{using var proc=new Process{StartInfo=TrainingCommand("train",active,n.ToString(),device.Text,envs.Text,game.Text)};
+ try{using var proc=new Process{StartInfo=TrainingCommand("train",active,n.ToString(),device.Text,envs.Text,game.Text,"--initial",initialPath)};
  void Append(string? line){if(line==null)return;Dispatcher.BeginInvoke(new Action(()=>{
  try{using var doc=JsonDocument.Parse(line);var e=doc.RootElement;var state=Str(e,"state");if(state=="target"){baseline=Get(e,"baseline").GetInt64();status.Text="学習データ収集・PPO更新中";}else if(state=="log"){var msg=Str(e,"message");if(msg.Contains("ビルド準備中"))status.Text="ゲームエンジンのビルド中";else if(msg.Contains("MOD読み込み中"))status.Text="MOD読み込み中";else if(msg.Contains("雛森 PPO"))status.Text="モデル読み込み・学習準備中";log.AppendText(msg+Environment.NewLine);log.ScrollToEnd();}else if(state=="metrics"){var w=Str(e,"run_win_rate");metrics.Text=$"直近バッチ勝率 {(double.TryParse(w,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var rate)?rate.ToString("P1"):"—")} / 平均到達階 {Str(e,"run_floor_mean")} / ラン数 {Str(e,"run_episodes")}";}else if(state=="progress"){
  var total=Get(e,"total_steps").GetInt64();if(Get(e,"baseline").ValueKind==JsonValueKind.Number)baseline=Get(e,"baseline").GetInt64();
@@ -68,7 +75,7 @@ public sealed class ManagerWindow:Window {
  }));}
  proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();
  if(proc.ExitCode==0){progress.Value=100;status.Text="学習完了 — "+status.Text;}else status.Text=string.IsNullOrWhiteSpace(result)?"中断または異常終了 — 詳細ログを確認":result;
- }catch(Exception ex){status.Text="処理に失敗しました。設定と調査用ログを確認してください。";}finally{timer.Stop();clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 終了 {DateTime.Now:yyyy/MM/dd HH:mm:ss} / 実行時間 {Duration(watch.Elapsed)} / 平均速度 {done/Math.Max(1,watch.Elapsed.TotalSeconds):F1} ステップ/秒";steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=true;busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;}
+ }catch(Exception ex){status.Text="処理に失敗しました。設定と調査用ログを確認してください。";}finally{timer.Stop();clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 終了 {DateTime.Now:yyyy/MM/dd HH:mm:ss} / 実行時間 {Duration(watch.Elapsed)} / 平均速度 {done/Math.Max(1,watch.Elapsed.TotalSeconds):F1} ステップ/秒";steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=true;busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;initial.IsEnabled=initialRefresh.IsEnabled=true;}
  });
  stop=Btn("中断・保存",async ()=>{try{using var proc=Process.Start(TrainingCommand("stop",active))!;await proc.WaitForExitAsync();status.Text="中断要求送信";}catch(Exception ex){status.Text=ex.Message;}});stop.IsEnabled=false;
  models=Btn("保存済みモデル一覧",async ()=>{if(busy)return;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var error=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await error);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).Select(e=>new{モデル=Str(e,"name"),Version=Str(e,"version"),ステップ=Str(e,"total_steps"),パス=Str(e,"path")}).ToArray();var w=new Window{Title="保存済みモデル",Width=850,Height=400,Owner=this,Content=MakeGrid(rows)};w.ShowDialog();}catch(Exception ex){status.Text=ex.Message;}});
