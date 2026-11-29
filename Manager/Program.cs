@@ -165,7 +165,19 @@ public sealed class ManagerWindow:Window {
  static string Str(JsonElement e,string key){var v=Get(e,key);return v.ValueKind==JsonValueKind.Undefined?"不明":v.ToString();}
  static bool Win(JsonElement e)=>Get(e,"win").ValueKind==JsonValueKind.True;
  static IEnumerable<JsonElement> Arr(JsonElement e)=>e.ValueKind==JsonValueKind.Array?e.EnumerateArray().ToArray():Array.Empty<JsonElement>();
- static DataGrid MakeGrid(object rows)=>new(){ItemsSource=(System.Collections.IEnumerable)rows,AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false};
+ static DataGrid MakeGrid(object rows){
+ var grid=new DataGrid{AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,CanUserDeleteRows=false};
+ grid.AutoGeneratingColumn+=(_,e)=>{
+ if(e.PropertyName.EndsWith("_pct",StringComparison.Ordinal)&&e.Column is DataGridBoundColumn column){
+ column.Header=e.PropertyName.Substring(0,e.PropertyName.Length-4)+" (%)";
+ column.Binding=new System.Windows.Data.Binding(e.PropertyName){StringFormat="0.00'%'",TargetNullValue="-"};
+ column.SortMemberPath=e.PropertyName;
+ column.CanUserSort=true;
+ }
+ };
+ grid.ItemsSource=(System.Collections.IEnumerable)rows;
+ return grid;
+ }
  static TabItem Tab(string name,object content)=>new(){Header=name,Content=content};
  static readonly Dictionary<string,Dictionary<string,string>> Localization=new();
  static Dictionary<string,string> Locale(string file){
