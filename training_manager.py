@@ -160,6 +160,18 @@ def recover(args, folder, session):
     env["PATH"] = str(Path.home()/".dotnet") + ":" + env.get("PATH", "")
     env.setdefault("STS2_DIR", args.game)
     started = time.monotonic()
+    initial = args.initial
+    if (folder/"latest.pt").exists():
+        initial = ""
+        emit({"state":"log","message":"既存モデルを再開します（初期モデル指定は使用しません）"})
+    elif initial:
+        allowed = {str(Path(row["path"]).resolve()) for row in list_models()}
+        initial = str(Path(initial).resolve())
+        if initial not in allowed:
+            emit({"state":"finished","reason":"初期モデルが保存済み一覧にありません"})
+            return 2
+        emit({"state":"log","message":"保存済み雛森モデルの重みから新規学習します"})
+    session["initial_model"] = initial or "既定または再開"
     baseline = checkpoint_steps(folder)
     target = baseline + args.steps
     current = baseline
@@ -180,7 +192,7 @@ def recover(args, folder, session):
             env["HINAMORI_RETRY_SEED_OFFSET"] = str(failures)
             attempt_reason = ""
             with (folder / "manager.log").open("a") as log:
-                proc = subprocess.Popen(["bash",str(ROOT/"hinamori_train.sh"),str(target-current),args.device,str(folder)],cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors="replace",bufsize=1,start_new_session=True)
+                proc = subprocess.Popen(["bash",str(ROOT/"hinamori_train.sh"),str(target-current),args.device,str(folder),*([initial] if initial else [])],cwd=ROOT,env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors="replace",bufsize=1,start_new_session=True)
                 def relay():
                     for line in proc.stdout:
                         log.write(line)
@@ -279,6 +291,7 @@ def main():
     t.add_argument("device", choices=["cpu","cuda"])
     t.add_argument("envs", type=int, choices=range(1,17))
     t.add_argument("game")
+    t.add_argument("--initial", default="")
     t.add_argument("--timeout", type=int, default=600)
     s = sub.add_parser("stop")
     s.add_argument("name")
