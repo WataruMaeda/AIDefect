@@ -92,7 +92,7 @@ else:
     os.replace(latest.with_suffix(".tmp"), latest)
 cfg.update(run_dir=str(run), actor_device=device, learner_device=device,
            envs_per_actor=int(os.environ["HINAMORI_ENVS"]),
-           total_steps=previous+steps, seed=int(cfg.get("seed",0))+1)
+           total_steps=previous+steps, seed=int(cfg.get("seed",0))+1+int(os.environ.get("HINAMORI_RETRY_SEED_OFFSET","0")))
 (run/"launch.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 print(f"雛森 PPO: A0 / {previous} → {previous+steps} decisions / {device}", flush=True)
 PY
