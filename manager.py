@@ -16,7 +16,21 @@ def japanese_log(line):
     ]
     for pattern,replacement in rules:
         line=re.sub(pattern,replacement,line)
-    return line
+    from training_manager import japanese
+    if line.lstrip().startswith("{") or line.startswith("[CHAR]"):
+        return ""
+    if line.startswith("Results:"):
+        return "結果保存先："+line.split(":",1)[1].strip()+"\n"
+    if line.startswith("雛森・既存モデル推論:"):
+        return line.replace("既存モデル推論","モデル計測")
+    if any(x in line for x in ("モデル特徴量を調整","語彙データ更新","モデルVer.","アセンション","リプレイ保存失敗")):
+        return line
+    translated=japanese(line)
+    if translated:
+        return translated+"\n"
+    if re.search(r"[ぁ-ゖァ-ヺ]",line):
+        return line
+    return ""
 
 def import_smoke(db):
     source=ENGINE/"out/aid_smoke"
@@ -196,4 +210,7 @@ def main():
         return 0 if status=="completed" else 1
 if __name__=="__main__":
     try: sys.exit(main())
-    except Exception as e: print(str(e),file=sys.stderr);sys.exit(1)
+    except Exception as e:
+        import traceback
+        with (ROOT/"results"/"manager_errors.log").open("a",encoding="utf-8") as log: traceback.print_exc(file=log)
+        print("処理に失敗しました。調査用ログ：results/manager_errors.log",file=sys.stderr);sys.exit(1)
