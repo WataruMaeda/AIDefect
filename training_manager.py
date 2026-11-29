@@ -100,6 +100,30 @@ def checkpoint_steps(folder):
         str(path)], stderr=subprocess.DEVNULL, text=True)
     return int(result.strip())
 
+def archive_checkpoint(folder):
+    source = folder / "latest.pt"
+    if not source.is_file():
+        return None
+    python = ROOT / "upstream/game-v0.114.0/.venv/bin/python"
+    info = json.loads(subprocess.check_output([str(python), "-c",
+        "import torch,sys,json; b=torch.load(sys.argv[1],map_location='cpu',weights_only=False); print(json.dumps({k:int(b[k]) for k in ('version','total_steps')}))",
+        str(source)], stderr=subprocess.DEVNULL, text=True))
+    dest = folder / "checkpoints" / ("v%06d-s%d.pt" % (info["version"],info["total_steps"]))
+    dest.parent.mkdir(exist_ok=True)
+    if not dest.exists():
+        # latest.pt is atomically replaced by the learner, so this inode stays immutable.
+        os.link(source,dest)
+    return {"name":folder.name+"（保存世代）","path":str(dest),"bytes":dest.stat().st_size,**info}
+
+def list_models():
+    rows=[]
+    for f in sorted(RESULTS.glob("*/latest.pt")):
+        rows.append({"name":f.parent.name+"（最新）","path":str(f),"bytes":f.stat().st_size,**read_status(f.parent)})
+        for p in sorted((f.parent/"checkpoints").glob("v*-s*.pt"),reverse=True):
+            m=re.fullmatch(r"v(\d+)-s(\d+)\.pt",p.name)
+            if m: rows.append({"name":f.parent.name+"（保存世代）","path":str(p),"bytes":p.stat().st_size,"version":int(m[1]),"total_steps":int(m[2])})
+    return rows
+
 def supervise(args):
     folder = model_dir(args.name)
     folder.mkdir(parents=True, exist_ok=True)
@@ -134,6 +158,8 @@ def recover(args, folder, session):
     env["PATH"] = str(Path.home()/".dotnet") + ":" + env.get("PATH", "")
     env.setdefault("STS2_DIR", args.game)
     started = time.monotonic()
+    archived = archive_checkpoint(folder)
+    if archived: emit({"state":"log","message":f"学習前モデルを保存：第{archived['version']}世代"})
     baseline = checkpoint_steps(folder)
     target = baseline + args.steps
     current = baseline
@@ -195,6 +221,8 @@ def recover(args, folder, session):
                             proc.wait()
                     reader.join()
                 code = proc.returncode
+            archived = archive_checkpoint(folder)
+            if archived: emit({"state":"log","message":f"モデルを世代別保存：第{archived['version']}世代"})
             current = checkpoint_steps(folder)
             session.update(total_steps=current)
             status = read_status(folder)
@@ -257,6 +285,8 @@ def main():
     s = sub.add_parser("stop")
     s.add_argument("name")
     sub.add_parser("models")
+    archive = sub.add_parser("archive")
+    archive.add_argument("name")
     e = sub.add_parser("errors")
     e.add_argument("name")
     d = sub.add_parser("details")
@@ -274,8 +304,13 @@ def main():
         emit({**report(folder),"status":read_status(folder),"errors":len(read_jsonl(folder/"stuck.jsonl")),"sessions":sessions,"elapsed_total":sum(x.get("elapsed",0) for x in sessions)})
     if a.cmd == "errors":
         emit(read_jsonl(model_dir(a.name)/"training_errors.jsonl"))
+    if a.cmd == "archive":
+        folder=model_dir(a.name)
+        with (folder/"supervisor.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            emit(archive_checkpoint(folder))
     if a.cmd == "models":
-        emit([{"name":f.parent.name,"path":str(f),"bytes":f.stat().st_size,**read_status(f.parent)} for f in sorted(RESULTS.glob("*/latest.pt"))])
+        emit(list_models())
     return 0
 
 if __name__ == "__main__":
