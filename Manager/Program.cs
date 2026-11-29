@@ -140,6 +140,13 @@ public sealed class ManagerWindow:Window {
  long CardTotal(string key)=>cardRows.Sum(x=>(long)Get(x,key).GetInt32());
  var playTotal=CardTotal("plays");var gainTotal=CardTotal("gained");var removeTotal=CardTotal("removed");var upgradeTotal=CardTotal("upgrades");
  tabs.Items.Add(Tab("カード",MakeGrid(cardRows.Select(x=>new{名称=Localized("cards",Str(x,"id"),"title"),提示=Get(x,"offered").GetInt32(),報酬選択=Get(x,"picked").GetInt32(),報酬選択率_pct=CardPercent(Get(x,"picked").GetInt32(),Get(x,"offered").GetInt32()),使用選択=Get(x,"plays").GetInt32(),使用構成比_pct=CardPercent(Get(x,"plays").GetInt32(),playTotal),増加=Get(x,"gained").GetInt32(),増加構成比_pct=CardPercent(Get(x,"gained").GetInt32(),gainTotal),減少=Get(x,"removed").GetInt32(),減少構成比_pct=CardPercent(Get(x,"removed").GetInt32(),removeTotal),強化増分=Get(x,"upgrades").GetInt32(),強化構成比_pct=CardPercent(Get(x,"upgrades").GetInt32(),upgradeTotal),ID=Str(x,"id")}).ToArray())));
+ var battleRows=Arr(Get(e,"battles")).ToArray();
+ var battleLosses=battleRows.Sum(x=>(long)Get(x,"losses").GetInt32());
+ var battlePanel=new DockPanel();
+ var battleNote=Text("戦闘記録対象ラン数："+Str(e,"battle_runs")+"（機能追加後の学習のみ。敗北率は勝敗確定戦闘が分母）");
+ DockPanel.SetDock(battleNote,Dock.Top);battlePanel.Children.Add(battleNote);
+ battlePanel.Children.Add(MakeGrid(battleRows.Select(x=>new{敵編成=string.Join(" + ",Str(x,"id").Split(" + ").Select(id=>Localized("monsters",id,"title"))),章=Get(x,"act").GetInt32(),遭遇=Get(x,"encounters").GetInt32(),勝利=Get(x,"wins").GetInt32(),敗北=Get(x,"losses").GetInt32(),結果不明=Get(x,"unknown").GetInt32(),敗北率_pct=CardPercent(Get(x,"losses").GetInt32(),(long)Get(x,"wins").GetInt32()+Get(x,"losses").GetInt32()),敗因構成比_pct=CardPercent(Get(x,"losses").GetInt32(),battleLosses),開始時平均HP=Math.Round((double)Get(x,"start_hp_sum").GetInt32()/Math.Max(1,Get(x,"encounters").GetInt32()),2),ID=Str(x,"id")}).OrderByDescending(x=>x.敗北率_pct).ToArray()));
+ tabs.Items.Add(Tab("敵・戦闘",battlePanel));
  tabs.Items.Add(Tab("レリック",MakeGrid(Arr(Get(e,"relics")).Select(x=>new{名称=Localized("relic",Str(x,"id"),"title"),取得観測=Get(x,"gained").GetInt32(),古代人提示=Get(x,"offered").GetInt32(),古代人選択=Get(x,"picked").GetInt32(),ID=Str(x,"id")}).ToArray())));
  tabs.Items.Add(Tab("行動・イベント",MakeGrid(Arr(Get(e,"choices")).Select(x=>new{行動=ActionLabel(Str(x,"id")),回数=Get(x,"count").GetInt32(),調査用ID=Str(x,"id")}).ToArray())));
  new Window{Title="モデル詳細・学習履歴",Width=1100,Height=650,Owner=this,Content=tabs}.ShowDialog();
@@ -194,7 +201,7 @@ public sealed class ManagerWindow:Window {
  return Localization[file]=result;
  }
  static string Localized(string field,string id,string suffix){
- var files=field=="cards"?new[]{"cards"}:field=="relic"?new[]{"relics"}:new[]{"ancients","relics","events","cards"};
+ var files=field=="cards"?new[]{"cards"}:field=="relic"?new[]{"relics"}:field=="monsters"?new[]{"monsters"}:new[]{"ancients","relics","events","cards"};
  var keys=new List<string>{id};var dot=id.IndexOf('.');if(dot>=0)keys.Add(id[(dot+1)..]);
  foreach(var file in files)foreach(var key in keys)if(Locale(file).TryGetValue(key+"."+suffix,out var value))return value;
  return suffix=="title"?id:"";
