@@ -63,7 +63,7 @@ replace("sts2env/protocol.py", "return FORMAT_BY_CHARACTER.get(character, FORMAT
     'return 28 if character == "HINAMORIMOD-HINAMORI_MOD" else FORMAT_BY_CHARACTER.get(character, FORMAT_VERSION)')
 # Abort rather than train on an engine error masquerading as defeat.
 replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)",
-    'if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and final.stuck:\n            raise RuntimeError("Hinamori run stuck; inspect stuck.jsonl and engine logs")\n        win = _finish(cfg, t, final, out_queue, rank)')
+    'if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and final.stuck:\n            from .hinamori_stats import record_stuck\n            record_stuck(cfg, t, final, vocab)\n            raise RuntimeError("Hinamori run stuck; inspect stuck.jsonl and engine logs")\n        win = _finish(cfg, t, final, out_queue, rank)')
 replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)", 'win = _finish(cfg, t, final, out_queue, rank)\n        if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and not final.stuck:\n            from .hinamori_stats import record\n            record(cfg, t, final, vocab, offer_counts)')
 replace("sts2rl/train.py", "    os.replace(tmp, path)\n\n\ndef params_finite", '''    os.replace(tmp, path)
     if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and path.name == "latest.pt" and version > 0 and version % 100 == 0:
