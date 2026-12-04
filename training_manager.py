@@ -30,6 +30,8 @@ def read_status(folder):
         return {}
 
 def error_label(raw):
+    if "超过步数上限" in raw:
+        return "行動ステップ上限超過（戦闘長期化・ループの疑い）"
     if "Ancient card was null" in raw:
         return "古びた書物：取得対象の古代カードが設定されていません"
     if "couldn't generate a valid card" in raw:
@@ -262,7 +264,9 @@ def recover(args, folder, session):
                     seed = row.get("req",{}).get("seed","")
                     detail = next((d for d in reversed(details) if seed and seed in str(d.get("reset",""))),{})
                     original = detail.get("error","")
-                    label = error_label(original) if new_rows else attempt_reason
+                    label = error_label(original + "\n" + str(row.get("reason",""))) if new_rows else attempt_reason
+                    diagnostics = [d for d in read_jsonl(folder/"stuck_diagnostics.jsonl") if d.get("seed")==seed and d.get("version")==row.get("version")]
+                    if diagnostics: row = {**row,"diagnostics":diagnostics[-1]}
                     entry = {"date":datetime.datetime.now().astimezone().isoformat(),"message":label,"version":row.get("version",status.get("version")),"floor":row.get("floor"),"seed":seed,"steps":current,"original":original,"reproduction":row,"reason":attempt_reason}
                     with errors.open("a",encoding="utf-8") as f:
                         f.write(json.dumps(entry,ensure_ascii=False)+"\n")
@@ -320,7 +324,11 @@ def main():
     if a.cmd == "warnings":
         emit(read_jsonl(model_dir(a.name)/"training_warnings.jsonl"))
     if a.cmd == "errors":
-        emit(read_jsonl(model_dir(a.name)/"training_errors.jsonl"))
+        rows = read_jsonl(model_dir(a.name)/"training_errors.jsonl")
+        for row in rows:
+            if row.get("message","").startswith("未分類"):
+                row["message"] = error_label(str(row.get("original","")) + "\n" + str(row.get("reproduction",{}).get("reason","")))
+        emit(rows)
     if a.cmd == "archive":
         folder=model_dir(a.name)
         with (folder/"supervisor.lock").open("a") as lock:
