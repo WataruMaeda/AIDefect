@@ -19,6 +19,15 @@ if [[ ! -f "$work/engine/catalog/vocab.txt" ]]; then
   cp "$src/engine/catalog/vocab.txt" "$work/engine/catalog/vocab.txt"
 fi
 export HINAMORI_LOCALE_DIR="$root/Manager/localization/HinamoriMod"
+# Reject stale or incomplete localization before starting a training process.
+python3.12 - "$HINAMORI_LOCALE_DIR/cards.json" <<'LOCALE_CHECK'
+import json, sys
+from pathlib import Path
+entries = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
+key = "HINAMORIMOD-RESOLUTE_ACTION_MOMO.selectionScreenPrompt"
+if not isinstance(entries.get(key), str) or not entries[key].strip():
+    raise SystemExit("雛森MODのカード選択文言が不足しています。AIDefectを更新してください: " + key)
+LOCALE_CHECK
 export HINAMORI_PROBE_DATA="$work/userdata"
 export HINAMORI_MOD_DIR="$mod"
 export HINAMORI_BASELIB_DIR="$base"
@@ -44,7 +53,13 @@ f.write_text(s.replace(anchor,anchor+'''
                 var entries = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(file))!;
                 foreach (var entry in entries)
                     if (entry.Key.StartsWith("HINAMORIMOD-", StringComparison.OrdinalIgnoreCase))
-                        __result.TryAdd(entry.Key, entry.Value);
+                        __result[entry.Key] = entry.Value;
+                if (string.Equals(Path.GetFileName(path), "cards.json", StringComparison.OrdinalIgnoreCase))
+                {
+                    const string prompt = "HINAMORIMOD-RESOLUTE_ACTION_MOMO.selectionScreenPrompt";
+                    if (!__result.TryGetValue(prompt, out var value) || string.IsNullOrWhiteSpace(value))
+                        throw new InvalidOperationException("Missing Hinamori selection prompt: " + prompt);
+                }
             }
         }
 '''))
