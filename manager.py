@@ -105,7 +105,12 @@ def main():
                         try: item=json.loads(line)
                         except json.JSONDecodeError: continue
                         rows.append(item)
-                batches.append(dict(id=bid,created=created,asc=asc,requested=requested,status=status,model=model,rows=rows))
+                settings={}
+                try:
+                    settings=json.loads((Path(path)/"settings.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    pass
+                batches.append(dict(id=bid,created=created,asc=asc,requested=requested,status=status,model=model,model_sha256=settings.get("model_sha256",""),rows=rows))
             print("REPORT_JSON:"+json.dumps(batches,ensure_ascii=True))
             return 0
         if mode=="history":
