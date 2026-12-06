@@ -34,9 +34,27 @@ def read_evaluations(path, engine):
 
 if __name__=="__main__":
     import sys,runpy,shutil
-    engine=Path(__file__).resolve().parent/"upstream/game-v0.114.0"
+    root=Path(__file__).resolve().parent
+    engine=Path(__import__("os").environ.get("AIDEFECT_EVAL_ENGINE",str(root/"upstream/game-v0.114.0")))
     sys.path.insert(0,str(engine/"python"))
     from sts2rl import evaluator
+    ancient_ids={k[:-6] for k in json.loads((root/"Manager/localization/Base/ancients.json").read_text(encoding="utf-8")) if k.endswith(".title")}
+    original_ancient=evaluator.ancient_offer
+    def ancient_offer(obs, action, vocab):
+        result=original_ancient(obs,action,vocab)
+        if result is None: return None
+        names,picked=result
+        ids=set()
+        for token in obs.tok_ints:
+            if int(token[0])!=9: continue
+            vid=int(token[1])
+            if 0<=vid<len(vocab) and vocab[vid].startswith("EVENTOPT:"):
+                owner=vocab[vid][9:].split(".",1)[0]
+                if owner in ancient_ids: ids.add(owner)
+        if len(ids)!=1: return result
+        prefix=next(iter(ids))+"|"
+        return tuple(prefix+n for n in names), prefix+picked if picked is not None else None
+    evaluator.ancient_offer=ancient_offer
     original=evaluator.describe
     def describe(obs,action,probs):
         row=original(obs,action,probs)
