@@ -36,27 +36,35 @@ public sealed class ManagerWindow:Window {
  return action+(target.Length>0?"："+target:"");
  }
  void Training(){
- var p=Page("雛森 AI学習・モデル管理");
+ var p=Page("AI学習・モデル管理");
+ var pages=new TabControl();var basic=new StackPanel{Margin=new Thickness(12)};var settings=new StackPanel{Margin=new Thickness(12)};var execution=new DockPanel{Margin=new Thickness(12)};var info=new StackPanel();
+ pages.Items.Add(Tab("基本設定",new ScrollViewer{Content=basic,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));pages.Items.Add(Tab("モデル設定",new ScrollViewer{Content=settings,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));pages.Items.Add(Tab("学習状況",execution));
+ var ch=Characters();ch.SelectedIndex=Array.IndexOf(ids,"HINAMORI");Field(basic,"キャラクター",ch);var support=Text("現在の学習対応：雛森桃");basic.Children.Add(support);
  var name=new TextBox{Text="hinamori-training"};var steps=new TextBox{Text="10000"};var device=Choice(new[]{"cpu","cuda"});var envs=Choice(Enumerable.Range(1,16).Select(i=>i.ToString()),1);
  var asc=Choice(Enumerable.Range(0,11).Select(i=>"A"+i));
  var game=new TextBox{Text="/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2"};
- Field(p,"モデル名（同じ名前で再開）",name);Field(p,"追加学習ステップ",steps);Field(p,"学習アセンション",asc);Field(p,"デバイス",device);Field(p,"並列環境数",envs);Field(p,"ゲームのWSLパス",game);
- var initial=Choice(new[]{"アイアンクラッド（既定）"});var initialPaths=new List<string>{""};
- Field(p,"新規学習の初期モデル（既存名の再開時は無視）",initial);
+ Field(settings,"モデル名（同じ名前で再開）",name);Field(basic,"追加学習ステップ",steps);Field(basic,"学習アセンション",asc);Field(basic,"デバイス",device);Field(basic,"並列環境数",envs);Field(basic,"ゲームのWSLパス",game);
+ var family=Choice(new[]{"アイアンクラッド（既定）"});var initial=Choice(new[]{"既定"});var initialPaths=new List<string>{""};var groups=new List<JsonElement[]>();
+ Field(settings,"新規学習の初期モデル（既存名の再開時は無視）",family);Field(settings,"バージョン",initial);
+ string FamilyName(JsonElement e){var parts=Str(e,"path").Split('/');return parts.Length>=3&&parts[^2]=="checkpoints"?parts[^3]:parts.Length>=2?parts[^2]:Str(e,"name");}
+ long Number(JsonElement e,string key)=>long.TryParse(Str(e,key),out var v)?v:-1;
+ long FamilyVersion(string n){var m=System.Text.RegularExpressions.Regex.Match(n,@"(?:^|[-_])v(\d+)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase);return m.Success&&long.TryParse(m.Groups[1].Value,out var v)?v:0;}
+ void SelectVersions(){var i=family.SelectedIndex;if(i<0||i>=groups.Count){initialPaths=new List<string>{""};initial.ItemsSource=new[]{"既定"};}else{var rows=groups[i];initialPaths=rows.Select(e=>Str(e,"path")).ToList();initial.ItemsSource=rows.Select(e=>$"Ver.{Str(e,"version")} / {Str(e,"total_steps")} ステップ"+(Str(e,"path").EndsWith("/latest.pt")?"（最新）":"（保存世代）")).ToArray();}initial.SelectedIndex=0;}
+ family.SelectionChanged+=(_,_)=>SelectVersions();
  var initialRefresh=Btn("初期モデル一覧更新",async ()=>{
- if(busy)return;busy=true;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await err);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).ToArray();initialPaths=new List<string>{""};initialPaths.AddRange(rows.Select(e=>Str(e,"path")));initial.ItemsSource=new[]{"アイアンクラッド（既定）"}.Concat(rows.Select(e=>$"{Str(e,"name")} / 第{Str(e,"version")}世代 / {Str(e,"total_steps")}ステップ")).ToArray();initial.SelectedIndex=0;}catch(Exception){MessageBox.Show("初期モデル一覧を取得できませんでした");}finally{busy=false;}
- });p.Children.Add(initialRefresh);
+ if(busy)return;busy=true;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await err);using var doc=JsonDocument.Parse(await output);var ordered=Arr(doc.RootElement.Clone()).GroupBy(FamilyName).OrderByDescending(g=>FamilyVersion(g.Key)).ThenByDescending(g=>g.Key,StringComparer.OrdinalIgnoreCase).ToArray();groups=ordered.Select(g=>g.OrderByDescending(e=>Number(e,"version")).ThenByDescending(e=>Str(e,"path").EndsWith("/latest.pt")).ToArray()).ToList();family.ItemsSource=ordered.Select(g=>g.Key).Concat(new[]{"アイアンクラッド（既定）"}).ToArray();family.SelectedIndex=0;SelectVersions();}catch(Exception){MessageBox.Show("初期モデル一覧を取得できませんでした");}finally{busy=false;}
+ });settings.Children.Add(initialRefresh);
  p.Dispatcher.BeginInvoke(new Action(()=>initialRefresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))),System.Windows.Threading.DispatcherPriority.Loaded);
- var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};p.Children.Add(status);p.Children.Add(progress);
- var metrics=Text("累計 — / 勝率 — / 平均到達階 —");var clock=Text("経過 00:00:00 / 残り —");p.Children.Add(metrics);p.Children.Add(clock);
+ var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};info.Children.Add(status);info.Children.Add(progress);
+ var metrics=Text("累計 — / 勝率 — / 平均到達階 —");var clock=Text("経過 00:00:00 / 残り —");info.Children.Add(metrics);info.Children.Add(clock);
  var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};
- var buttons=new WrapPanel();p.Children.Add(buttons);
+ var buttons=new WrapPanel();
  Button? start=null,stop=null,models=null;string active="";
  start=Btn("学習開始・再開",async ()=>{
- if(busy)return;if(!long.TryParse(steps.Text,out var n)||n<1){MessageBox.Show("正のステップ数を指定してください");return;}
+ if(busy)return;if(ch.SelectedIndex<0||ids[ch.SelectedIndex]!="HINAMORI"){MessageBox.Show("このキャラクターの学習処理は未対応です");return;}if(!long.TryParse(steps.Text,out var n)||n<1){MessageBox.Show("正のステップ数を指定してください");return;}
  if(!System.Text.RegularExpressions.Regex.IsMatch(name.Text,@"^[A-Za-z0-9_-]{1,64}$")){MessageBox.Show("モデル名は英数字・ハイフン・アンダースコアのみ");return;}
  if(initial.SelectedIndex<0||initial.SelectedIndex>=initialPaths.Count){MessageBox.Show("初期モデルを選択してください");return;}
- string initialPath=initialPaths[initial.SelectedIndex];initial.IsEnabled=initialRefresh.IsEnabled=false;
+ string initialPath=initialPaths[initial.SelectedIndex];ch.IsEnabled=family.IsEnabled=initial.IsEnabled=initialRefresh.IsEnabled=false;pages.SelectedIndex=2;
  active=name.Text;busy=true;start!.IsEnabled=false;stop!.IsEnabled=true;models!.IsEnabled=false;name.IsEnabled=false;log.Clear();progress.Value=0;status.Text="起動中";
  long? baseline=null;long done=0;double speed=0;string result="";var watch=Stopwatch.StartNew();var began=DateTime.Now;
  string Duration(TimeSpan d)=>$"{(long)d.TotalHours:00}:{d.Minutes:00}:{d.Seconds:00}";
@@ -77,7 +85,7 @@ public sealed class ManagerWindow:Window {
  }));}
  proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();
  if(proc.ExitCode==0){progress.Value=100;status.Text="学習完了 — "+status.Text;}else status.Text=string.IsNullOrWhiteSpace(result)?"中断または異常終了 — 詳細ログを確認":result;
- }catch(Exception ex){status.Text="処理に失敗しました。設定と調査用ログを確認してください。";}finally{timer.Stop();clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 終了 {DateTime.Now:yyyy/MM/dd HH:mm:ss} / 実行時間 {Duration(watch.Elapsed)} / 平均速度 {done/Math.Max(1,watch.Elapsed.TotalSeconds):F1} ステップ/秒";steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=asc.IsEnabled=true;busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;initial.IsEnabled=initialRefresh.IsEnabled=true;}
+ }catch(Exception ex){status.Text="処理に失敗しました。設定と調査用ログを確認してください。";}finally{timer.Stop();clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 終了 {DateTime.Now:yyyy/MM/dd HH:mm:ss} / 実行時間 {Duration(watch.Elapsed)} / 平均速度 {done/Math.Max(1,watch.Elapsed.TotalSeconds):F1} ステップ/秒";steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=asc.IsEnabled=true;busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;ch.IsEnabled=family.IsEnabled=initial.IsEnabled=initialRefresh.IsEnabled=true;}
  });
  stop=Btn("中断・保存",async ()=>{try{using var proc=Process.Start(TrainingCommand("stop",active))!;await proc.WaitForExitAsync();status.Text="中断要求送信";}catch(Exception ex){status.Text=ex.Message;}});stop.IsEnabled=false;
  models=Btn("保存済みモデル一覧",async ()=>{if(busy)return;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var error=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await error);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).Select(e=>new{モデル=Str(e,"name"),Version=Str(e,"version"),ステップ=Str(e,"total_steps"),パス=Str(e,"path")}).ToArray();var w=new Window{Title="保存済みモデル",Width=850,Height=400,Owner=this,Content=MakeGrid(rows)};w.ShowDialog();}catch(Exception ex){status.Text=ex.Message;}});
@@ -153,7 +161,9 @@ public sealed class ManagerWindow:Window {
  tabs.Items.Add(Tab("行動・イベント",MakeGrid(Arr(Get(e,"choices")).Select(x=>new{行動=ActionLabel(Str(x,"id")),回数=Get(x,"count").GetInt32(),調査用ID=Str(x,"id")}).ToArray())));
  new Window{Title="モデル詳細・学習履歴",Width=1100,Height=650,Owner=this,Content=tabs}.ShowDialog();
  }catch(Exception){MessageBox.Show("学習統計の表示に失敗しました");}
- }));root.Children.Add(log);
+ }));
+ ch.SelectionChanged+=(_,_)=>{bool supported=ch.SelectedIndex>=0&&ids[ch.SelectedIndex]=="HINAMORI";start.IsEnabled=supported;settings.IsEnabled=supported;support.Text=supported?"学習対応済み":"このキャラクターの学習処理は未対応です";};
+ DockPanel.SetDock(info,Dock.Top);execution.Children.Add(info);execution.Children.Add(log);DockPanel.SetDock(buttons,Dock.Bottom);root.Children.Add(buttons);root.Children.Add(pages);
  }
  void Measure(){
  var p=Page("計測条件設定");var ch=Characters();var asc=Choice(Enumerable.Range(0,11).Select(i=>i.ToString()),10);var device=Choice(new[]{"cpu","cuda"});var runs=new TextBox{Text="100"};var model=new TextBox();
