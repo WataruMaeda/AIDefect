@@ -31,7 +31,7 @@ export HINAMORI_MOD_DIR="$(realpath "$HINAMORI_MOD_DIR")"
 test -f "$HINAMORI_BASELIB_DIR/BaseLib.dll"
 out="${5:-$root/results/hinamori-transfer-$(date +%Y%m%d-%H%M%S)}"
 echo "Results: $out"
-"$src/.venv/bin/python" -I "$work/tools/ability_test.py" \
+AIDEFECT_EVAL_ENGINE="$work" "$src/.venv/bin/python" -I "$root/ai_evaluation.py" \
   --character HINAMORIMOD-HINAMORI_MOD --ckpt "$ckpt" \
   --asc "$asc-$asc" --runs "$runs" --envs 1 --device "$device" \
   --seed-prefix HINATRANS --out "$out" \
