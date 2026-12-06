@@ -6,6 +6,8 @@ src="$root/upstream/game-v0.114.0"
 work="$root/.hinamori-probe"
 steps="${1:-2048}"
 export HINAMORI_ENVS="${HINAMORI_ENVS:-2}"
+export HINAMORI_ASCENSION="${HINAMORI_ASCENSION:-0}"
+[[ "$HINAMORI_ASCENSION" =~ ^([0-9]|10)$ ]] || exit 2
 [[ "$HINAMORI_ENVS" =~ ^([1-9]|1[0-6])$ ]] || exit 2
 device="${2:-cpu}"
 run_dir="${3:-$root/results/hinamori-training}"
@@ -51,12 +53,13 @@ def replace(path, old, new):
         raise RuntimeError(f"Unexpected upstream source: {path}: {old}")
     p.write_text(s.replace(old, new))
 char = "HINAMORIMOD-HINAMORI_MOD"
+ascension = int(os.environ["HINAMORI_ASCENSION"])
 # Full-run only: do not invent a synthetic combat curriculum or card pools.
 replace("sts2rl/actor.py",
     "cur = CombatCurriculum(cat, CurriculumConfig.for_character(cfg.character), seed=cfg.seed * 1000 + rank)",
-    "cur = CombatCurriculum(cat, CurriculumConfig(character=cfg.character, ascension=0, pool='__unused__', relic_pools=(), potion_pools=()), seed=cfg.seed * 1000 + rank) if cfg.character == 'HINAMORIMOD-HINAMORI_MOD' and cfg.run_fraction == 1.0 else CombatCurriculum(cat, CurriculumConfig.for_character(cfg.character), seed=cfg.seed * 1000 + rank)")
+    f"cur = CombatCurriculum(cat, CurriculumConfig(character=cfg.character, ascension={ascension}, pool='__unused__', relic_pools=(), potion_pools=()), seed=cfg.seed * 1000 + rank) if cfg.character == 'HINAMORIMOD-HINAMORI_MOD' and cfg.run_fraction == 1.0 else CombatCurriculum(cat, CurriculumConfig.for_character(cfg.character), seed=cfg.seed * 1000 + rank)")
 replace("sts2rl/actor.py", '"ascension": 10, "seed": f"R{rank}_',
-    '"ascension": (0 if cfg.character == "HINAMORIMOD-HINAMORI_MOD" else 10), "seed": f"R{rank}_')
+    '"ascension": (' + str(ascension) + ' if cfg.character == "HINAMORIMOD-HINAMORI_MOD" else 10), "seed": f"R{rank}_')
 replace("sts2rl/actor.py", "req.update(cfg.cut_flags())",
     'if cfg.character == "HINAMORIMOD-HINAMORI_MOD": req["obs_format"] = 28\n            req.update(cfg.cut_flags())')
 replace("sts2env/protocol.py", "return FORMAT_BY_CHARACTER.get(character, FORMAT_VERSION)",
@@ -65,6 +68,7 @@ replace("sts2env/protocol.py", "return FORMAT_BY_CHARACTER.get(character, FORMAT
 replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)",
     'if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and final.stuck:\n            from .hinamori_stats import record_stuck\n            record_stuck(cfg, t, final, vocab)\n            raise RuntimeError("Hinamori run stuck; inspect stuck.jsonl and engine logs")\n        win = _finish(cfg, t, final, out_queue, rank)')
 replace("sts2rl/actor.py", "win = _finish(cfg, t, final, out_queue, rank)", 'win = _finish(cfg, t, final, out_queue, rank)\n        if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and not final.stuck:\n            from .hinamori_stats import record\n            record(cfg, t, final, vocab, offer_counts)')
+replace("sts2rl/train.py", '"config": cfg.to_dict(), **(extra or {})}, tmp)', '"config": cfg.to_dict(), "hinamori_ascension": ' + str(ascension) + ', **(extra or {})}, tmp)')
 replace("sts2rl/train.py", "    os.replace(tmp, path)\n\n\ndef params_finite", '''    os.replace(tmp, path)
     if cfg.character == "HINAMORIMOD-HINAMORI_MOD" and path.name == "latest.pt" and version > 0 and version % 100 == 0:
         archive = path.parent / "checkpoints"
@@ -85,6 +89,8 @@ if latest.exists():
         raise SystemExit("Not a Hinamori checkpoint")
     if blob.get("obs_format") != 28:
         raise SystemExit("Unexpected observation format")
+    if int(blob.get("hinamori_ascension", 0)) != ascension:
+        raise SystemExit("学習難易度が既存モデルと異なります。別のモデル名を指定してください。")
     cfg = dict(blob["config"])
     previous = int(blob["total_steps"])
 else:
@@ -106,14 +112,14 @@ else:
     previous = 0
     # Keep the pretrained weights and alignment metadata, not the old optimizer or counters.
     initial = {k: blob[k] for k in ("state","content_names","vocab_n","obs_format","catalog_version") if k in blob}
-    initial.update(version=0, progress=0.0, total_steps=0, phi_steps=0, config=cfg, obs_format=28)
+    initial.update(version=0, progress=0.0, total_steps=0, phi_steps=0, config=cfg, obs_format=28, hinamori_ascension=ascension)
     torch.save(initial, latest.with_suffix(".tmp"))
     os.replace(latest.with_suffix(".tmp"), latest)
 cfg.update(run_dir=str(run), actor_device=device, learner_device=device,
            envs_per_actor=int(os.environ["HINAMORI_ENVS"]),
            run_segment_steps=0, total_steps=previous+steps, seed=int(cfg.get("seed",0))+1+int(os.environ.get("HINAMORI_RETRY_SEED_OFFSET","0")))
 (run/"launch.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-print(f"雛森 PPO: A0 / {previous} → {previous+steps} decisions / {device}", flush=True)
+print(f"雛森 PPO: A{ascension} / {previous} → {previous+steps} decisions / {device}", flush=True)
 PY
 "$src/.venv/bin/python" -I "$work/python/train_defect.py" --config "$run_dir/launch.json" 9>&-
 echo "Checkpoint: $run_dir/latest.pt"
