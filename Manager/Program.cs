@@ -277,7 +277,20 @@ public sealed class ManagerWindow:Window {
  panel.Children.Add(MakeGrid(counts.Select(x=>new{敵編成=Localized("encounters",x.Key.id,"title"),章=x.Key.act,戦闘種別=x.Key.room switch{"Boss"=>"ボス","Elite"=>"エリート","Monster"=>"通常戦闘",_=>"その他"},遭遇=x.Value[0],勝利=x.Value[1],敗北=x.Value[2],結果不明=x.Value[3],敗北率_pct=P(x.Value[2],x.Value[1]+x.Value[2]),敗因構成比_pct=P(x.Value[2],losses),ID=x.Key.id}).OrderByDescending(x=>x.敗北率_pct).ToArray()));
  return panel;
  }
- static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));t.Items.Add(Tab("敵・戦闘",MeasuredBattles(rows)));if(rows.Any(r=>Get(r,"final_cards").ValueKind==JsonValueKind.Object)){t.Items.Add(Tab("最終デッキ",Inventory(rows,"final_cards","cards")));t.Items.Add(Tab("カード使用回数",Inventory(rows,"card_uses","cards")));t.Items.Add(Tab("最終所持レリック",Inventory(rows,"final_relics","relic")));return t;}t.Items.Add(Tab("カード",Items(rows,"cards")));t.Items.Add(Tab("古代人の選択",Items(rows,"ancient")));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
+ static FrameworkElement CardFilter(DataGrid grid){
+ var panel=new DockPanel();
+ var check=new CheckBox{Content="雛森専用カードのみ表示",Margin=new Thickness(8),IsChecked=false};
+ DockPanel.SetDock(check,Dock.Top);panel.Children.Add(check);panel.Children.Add(grid);
+ var view=System.Windows.Data.CollectionViewSource.GetDefaultView(grid.ItemsSource);
+ check.Checked+=(_,_)=>{view.Filter=item=>{
+ var id=item?.GetType().GetProperty("ID")?.GetValue(item)?.ToString()??"";
+ if(id.StartsWith("CARD.",StringComparison.OrdinalIgnoreCase))id=id.Substring(5);
+ return id.StartsWith("HINAMORIMOD-",StringComparison.OrdinalIgnoreCase);
+ };};
+ check.Unchecked+=(_,_)=>{view.Filter=null;};
+ return panel;
+ }
+ static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));t.Items.Add(Tab("敵・戦闘",MeasuredBattles(rows)));if(rows.Any(r=>Get(r,"final_cards").ValueKind==JsonValueKind.Object)){t.Items.Add(Tab("最終デッキ",CardFilter(Inventory(rows,"final_cards","cards"))));t.Items.Add(Tab("カード使用回数",CardFilter(Inventory(rows,"card_uses","cards"))));t.Items.Add(Tab("最終所持レリック",Inventory(rows,"final_relics","relic")));return t;}t.Items.Add(Tab("カード",CardFilter(Items(rows,"cards"))));t.Items.Add(Tab("古代人の選択",Items(rows,"ancient")));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
  static double? Score(JsonElement r)=>Get(r,"score").ValueKind==JsonValueKind.Number?Get(r,"score").GetDouble():null;
  UIElement AiPage(string character,string batchId,int asc){
  var panel=new DockPanel();var top=new StackPanel{Margin=new Thickness(8)};DockPanel.SetDock(top,Dock.Top);panel.Children.Add(top);
