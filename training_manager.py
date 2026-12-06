@@ -96,6 +96,13 @@ def read_jsonl(path):
                 pass
     return rows
 
+def checkpoint_ascension(folder):
+    path = folder / "latest.pt"
+    if not path.exists():
+        return None
+    python = ROOT / "upstream/game-v0.114.0/.venv/bin/python"
+    return int(subprocess.check_output([str(python), "-c", "import torch,sys; print(int(torch.load(sys.argv[1],map_location='cpu',weights_only=False).get('hinamori_ascension',0)))", str(path)], stderr=subprocess.DEVNULL, text=True).strip())
+
 def checkpoint_steps(folder):
     path = folder / "latest.pt"
     if not path.exists():
@@ -141,7 +148,7 @@ def supervise(args):
             return 2
         started = time.monotonic()
         tz = datetime.timezone(datetime.timedelta(hours=9))
-        session = {"id":uuid.uuid4().hex,"started_at":datetime.datetime.now(tz).isoformat(timespec="seconds"),"requested":args.steps,"device":args.device,"envs":args.envs}
+        session = {"id":uuid.uuid4().hex,"started_at":datetime.datetime.now(tz).isoformat(timespec="seconds"),"requested":args.steps,"device":args.device,"envs":args.envs,"ascension":args.ascension}
         emit({"state":"log","message":"学習開始日時："+session["started_at"]})
         try:
             return recover(args, folder, session)
@@ -160,11 +167,17 @@ def supervise(args):
 def recover(args, folder, session):
     stop = folder / "stop.request"
     stop.unlink(missing_ok=True)
-    env = dict(os.environ, HINAMORI_ENVS=str(args.envs), PYTHONUNBUFFERED="1")
+    env = dict(os.environ, HINAMORI_ENVS=str(args.envs), HINAMORI_ASCENSION=str(args.ascension), PYTHONUNBUFFERED="1")
     env["PATH"] = str(Path.home()/".dotnet") + ":" + env.get("PATH", "")
     env.setdefault("STS2_DIR", args.game)
     started = time.monotonic()
     initial = args.initial
+    existing_asc = checkpoint_ascension(folder)
+    if existing_asc is not None and existing_asc != args.ascension:
+        session["reason"] = f"既存モデルはA{existing_asc}です。A{args.ascension}の学習には別のモデル名を指定してください。"
+        emit({"state":"finished","reason":session["reason"]})
+        return 2
+    emit({"state":"log","message":f"学習難易度：A{args.ascension}"})
     if (folder/"latest.pt").exists():
         initial = ""
         emit({"state":"log","message":"既存モデルを再開します（初期モデル指定は使用しません）"})
@@ -298,6 +311,7 @@ def main():
     t.add_argument("envs", type=int, choices=range(1,17))
     t.add_argument("game")
     t.add_argument("--initial", default="")
+    t.add_argument("--ascension", type=int, choices=range(11), default=0)
     t.add_argument("--timeout", type=int, default=600)
     s = sub.add_parser("stop")
     s.add_argument("name")
