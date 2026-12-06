@@ -155,12 +155,14 @@ public sealed class ManagerWindow:Window {
  }
  void Measure(){
  var p=Page("計測条件設定");var ch=Characters();var asc=Choice(Enumerable.Range(0,11).Select(i=>i.ToString()),10);var device=Choice(new[]{"cpu","cuda"});var runs=new TextBox{Text="100"};var model=new TextBox();
- Field(p,"キャラクター",ch);Field(p,"アセンション",asc);Field(p,"ラン回数",runs);Field(p,"デバイス",device);Field(p,"信頼できるモデルのWSLパス（空欄で既定）",model);
- var mode=Choice(new[]{"ランダムAI","既存アイアンクラッドモデル","学習済み雛森モデル"});Field(p,"雛森のAI方式",mode);
- var family=Choice(new[]{"保存済みモデルを読み込む"});Field(p,"保存済みモデル",family);
- var saved=Choice(new[]{"バージョンを読み込む"});Field(p,"バージョン",saved);var paths=new List<string>();
+ var basic=new StackPanel{Margin=new Thickness(12)};var settings=new StackPanel{Margin=new Thickness(12)};
+ var pages=new TabControl();pages.Items.Add(Tab("基本設定",new ScrollViewer{Content=basic,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));pages.Items.Add(Tab("モデル設定",new ScrollViewer{Content=settings,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));
+ Field(basic,"キャラクター",ch);Field(basic,"アセンション",asc);Field(basic,"ラン回数",runs);Field(basic,"デバイス",device);
+ var mode=Choice(new[]{"学習済みモデル","既定モデル","ランダムAI","モデルファイル指定"});Field(settings,"AI方式",mode);
+ var family=Choice(new[]{"保存済みモデルを読み込む"});Field(settings,"保存済みモデル",family);
+ var saved=Choice(new[]{"バージョンを読み込む"});Field(settings,"バージョン",saved);Field(settings,"モデルのWSLパス（ファイル指定時）",model);var paths=new List<string>();
  var groups=new List<JsonElement[]>();
- var hint=Text("");p.Children.Add(hint);
+ var hint=Text("");settings.Children.Add(hint);
  string FamilyName(JsonElement e){var parts=Str(e,"path").Split('/');return parts.Length>=3&&parts[^2]=="checkpoints"?parts[^3]:parts.Length>=2?parts[^2]:Str(e,"name");}
  long Number(JsonElement e,string key)=>long.TryParse(Str(e,key),out var v)?v:-1;
  long FamilyVersion(string name){var m=System.Text.RegularExpressions.Regex.Match(name,@"(?:^|[-_])v(\d+)$",System.Text.RegularExpressions.RegexOptions.IgnoreCase);return m.Success&&long.TryParse(m.Groups[1].Value,out var v)?v:0;}
@@ -175,16 +177,32 @@ public sealed class ManagerWindow:Window {
  var ordered=Arr(doc.RootElement.Clone()).GroupBy(FamilyName).OrderByDescending(g=>FamilyVersion(g.Key)).ThenByDescending(g=>g.Key,StringComparer.OrdinalIgnoreCase).ToArray();
  groups=ordered.Select(g=>g.OrderByDescending(e=>Str(e,"path").EndsWith("/latest.pt",StringComparison.Ordinal)).ThenByDescending(e=>Number(e,"version")).ThenByDescending(e=>Number(e,"total_steps")).ToArray()).ToList();
  family.ItemsSource=ordered.Select(g=>g.Key).ToArray();family.SelectedIndex=groups.Count>0?0:-1;SelectVersions();
- }catch(Exception ex){hint.Text=ex.Message;}finally{busy=false;}});p.Children.Add(refresh);
+ }catch(Exception ex){hint.Text=ex.Message;}finally{busy=false;}});settings.Children.Add(refresh);
 
- void UpdateMode(){bool hina=ids[ch.SelectedIndex]=="HINAMORI";bool random=hina&&mode.SelectedIndex==0;mode.IsEnabled=hina;family.IsEnabled=saved.IsEnabled=hina&&mode.SelectedIndex==2;refresh.IsEnabled=saved.IsEnabled;device.IsEnabled=!random;model.IsEnabled=!hina;if(random)device.SelectedIndex=0;hint.Text=hina?(random?"雛森：ランダムAI（CPU）":"雛森：固定シード HINATRANS でモデルを評価"):"既定モデルはアイアンクラッドとネクロバインダー。";}
- ch.SelectionChanged+=(_,_)=>{UpdateMode();if(ids[ch.SelectedIndex]=="HINAMORI"&&groups.Count==0)refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));};
- mode.SelectionChanged+=(_,_)=>{UpdateMode();if(saved.IsEnabled&&groups.Count==0)refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));};UpdateMode();
- p.Dispatcher.BeginInvoke(new Action(()=>{if(ids[ch.SelectedIndex]=="HINAMORI"&&groups.Count==0)refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}),System.Windows.Threading.DispatcherPriority.Loaded);
+ bool changing=false;
+ bool IsHina()=>ids[ch.SelectedIndex]=="HINAMORI";
+ string Mode()=>mode.SelectedItem?.ToString()??"";
+ void UpdateMode(){
+ bool savedMode=Mode()=="学習済みモデル",random=Mode()=="ランダムAI";
+ family.IsEnabled=saved.IsEnabled=refresh.IsEnabled=savedMode;device.IsEnabled=!random;model.IsEnabled=Mode()=="モデルファイル指定";if(random)device.SelectedIndex=0;
+ hint.Text=savedMode?"保存済みの学習モデルを選択してください。":random?"ランダムAI（CPU）":Mode()=="既定モデル"?(IsHina()?"アイアンクラッドの既定モデルを転用します。":"キャラクターの既定モデルを使用します。"):"信頼できるチェックポイントのWSLパスを指定してください。";
+ }
+ void ConfigureModes(){
+ changing=true;
+ try{mode.ItemsSource=IsHina()?new[]{"学習済みモデル","既定モデル","ランダムAI","モデルファイル指定"}:ids[ch.SelectedIndex] is "IRONCLAD" or "NECROBINDER"?new[]{"既定モデル","モデルファイル指定"}:new[]{"モデルファイル指定"};mode.SelectedIndex=0;}finally{changing=false;}
+ UpdateMode();if(saved.IsEnabled&&groups.Count==0)refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+ }
+ ch.SelectionChanged+=(_,_)=>ConfigureModes();
+ mode.SelectionChanged+=(_,_)=>{if(changing)return;UpdateMode();if(saved.IsEnabled&&groups.Count==0)refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));};
+ p.Dispatcher.BeginInvoke(new Action(ConfigureModes),System.Windows.Threading.DispatcherPriority.Loaded);
  var status=Text("待機中");var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};Button? start=null;
- start=Btn("計測開始",async ()=>{if(busy)return;if(!int.TryParse(runs.Text,out var n)||n<1||n>100000){MessageBox.Show("ラン回数は1〜100000");return;}string selected=model.Text;if(ids[ch.SelectedIndex]=="HINAMORI"){if(mode.SelectedIndex==2&&(saved.SelectedIndex<0||saved.SelectedIndex>=paths.Count)){MessageBox.Show("保存済みモデルを選択してください");return;}selected=mode.SelectedIndex==0?"":mode.SelectedIndex==1?"@transfer":paths[saved.SelectedIndex];}busy=true;start!.IsEnabled=false;ch.IsEnabled=false;mode.IsEnabled=family.IsEnabled=saved.IsEnabled=refresh.IsEnabled=asc.IsEnabled=runs.IsEnabled=device.IsEnabled=model.IsEnabled=false;log.Clear();status.Text="計測中";
- try{using var proc=new Process{StartInfo=Command("run",ids[ch.SelectedIndex],asc.Text,n.ToString(),device.Text,selected)};void Append(string? s){if(s!=null)Dispatcher.BeginInvoke(new Action(()=>{log.AppendText(s+Environment.NewLine);log.ScrollToEnd();}));}proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();status.Text=proc.ExitCode==0?"完了":"エラー "+proc.ExitCode;}catch(Exception ex){status.Text=ex.Message;}finally{busy=false;start.IsEnabled=true;ch.IsEnabled=asc.IsEnabled=runs.IsEnabled=true;UpdateMode();}});
- p.Children.Add(start);p.Children.Add(status);p.Children.Add(Btn("結果確認へ",()=>{if(!busy)Results();}));root.Children.Add(log);
+ start=Btn("計測開始",async ()=>{if(busy)return;if(!int.TryParse(runs.Text,out var n)||n<1||n>100000){MessageBox.Show("ラン回数は1〜100000");return;}string selected="";
+ if(Mode()=="学習済みモデル"){if(saved.SelectedIndex<0||saved.SelectedIndex>=paths.Count){MessageBox.Show("保存済みモデルを選択してください");pages.SelectedIndex=1;return;}selected=paths[saved.SelectedIndex];}
+ else if(Mode()=="モデルファイル指定"){selected=model.Text.Trim();if(string.IsNullOrWhiteSpace(selected)){MessageBox.Show("モデルのWSLパスを指定してください");pages.SelectedIndex=1;return;}}
+ else if(Mode()=="既定モデル"&&IsHina())selected="@transfer";
+ busy=true;start!.IsEnabled=false;ch.IsEnabled=false;mode.IsEnabled=family.IsEnabled=saved.IsEnabled=refresh.IsEnabled=asc.IsEnabled=runs.IsEnabled=device.IsEnabled=model.IsEnabled=false;log.Clear();status.Text="計測中";pages.SelectedIndex=2;
+ try{using var proc=new Process{StartInfo=Command("run",ids[ch.SelectedIndex],asc.Text,n.ToString(),device.Text,selected)};void Append(string? s){if(s!=null)Dispatcher.BeginInvoke(new Action(()=>{log.AppendText(s+Environment.NewLine);log.ScrollToEnd();}));}proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();status.Text=proc.ExitCode==0?"完了":"エラー "+proc.ExitCode;}catch(Exception ex){status.Text=ex.Message;}finally{busy=false;start.IsEnabled=true;ch.IsEnabled=asc.IsEnabled=runs.IsEnabled=mode.IsEnabled=true;UpdateMode();}});
+ pages.Items.Add(Tab("実行ログ",log));var footer=new StackPanel();footer.Children.Add(start);footer.Children.Add(status);footer.Children.Add(Btn("結果確認へ",()=>{if(!busy)Results();}));DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);root.Children.Add(pages);
  }
  static JsonElement Get(JsonElement e,string key)=>e.ValueKind==JsonValueKind.Object&&e.TryGetProperty(key,out var v)?v:default;
  static string Str(JsonElement e,string key){var v=Get(e,key);return v.ValueKind==JsonValueKind.Undefined?"不明":v.ToString();}
