@@ -264,6 +264,22 @@ public sealed class ManagerWindow:Window {
  };
  return grid;
  }
+ static DataGrid AncientItems(IEnumerable<JsonElement> rows){
+ var stats=new Dictionary<(int act,string ancient,string id),int[]>();
+ foreach(var r in rows){
+ var obj=Get(r,"ancient");if(obj.ValueKind!=JsonValueKind.Object)continue;
+ foreach(var item in obj.EnumerateObject()){
+ if(item.Name.StartsWith("_"))continue;
+ var v=Arr(item.Value).ToArray();if(v.Length!=6||v.Any(x=>x.ValueKind!=JsonValueKind.Number))continue;
+ var parts=item.Name.Split('|',2);var id=parts[^1];var ancient=parts.Length==2?parts[0]:"";
+ for(int act=0;act<3;act++){
+ int offered=v[act].GetInt32(),picked=v[act+3].GetInt32();if(offered==0&&picked==0)continue;
+ var key=(act+1,ancient,id);if(!stats.TryGetValue(key,out var st))stats[key]=st=new int[4];
+ st[0]+=offered;st[1]+=picked;if(picked>0){st[2]++;if(Win(r))st[3]++;}
+ }
+ }}
+ return LocalizedGrid(stats.OrderBy(x=>x.Key.act).ThenBy(x=>x.Key.ancient).ThenByDescending(x=>x.Value[1]).Select(x=>new{章=x.Key.act,古代人=string.IsNullOrEmpty(x.Key.ancient)?"未記録":Localized("ancient",x.Key.ancient,"title"),名称=Localized("relic",x.Key.id,"title"),提示=x.Value[0],選択=x.Value[1],選択率=x.Value[0]>0?(double?)x.Value[1]/x.Value[0]:null,選択ラン勝率=x.Value[2]>0?(double?)x.Value[3]/x.Value[2]:null,選択ラン数=x.Value[2],ID=x.Key.id}).ToArray(),"relic");
+ }
  static DataGrid Items(IEnumerable<JsonElement> rows,string field){
  var stats=new Dictionary<string,int[]>();foreach(var r in rows){var obj=Get(r,field);if(obj.ValueKind!=JsonValueKind.Object)continue;foreach(var item in obj.EnumerateObject()){if(item.Name.StartsWith("_"))continue;var v=Arr(item.Value).ToArray();if(v.Length!=6||v.Any(x=>x.ValueKind!=JsonValueKind.Number))continue;int offered=v.Take(3).Sum(x=>x.GetInt32()),picked=v.Skip(3).Sum(x=>x.GetInt32());if(!stats.TryGetValue(item.Name,out var s))stats[item.Name]=s=new int[4];s[0]+=offered;s[1]+=picked;if(picked>0){s[2]++;if(Win(r))s[3]++;}}}
  if(field=="relic")return LocalizedGrid(stats.OrderByDescending(x=>x.Value[0]).Select(x=>new{名称=Localized(field,x.Key,"title"),出現=x.Value[0],明示スキップ=x.Value[1],ID=x.Key}).ToArray(),field);
@@ -328,7 +344,7 @@ public sealed class ManagerWindow:Window {
  check.Unchecked+=(_,_)=>{view.Filter=null;};
  return panel;
  }
- static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));t.Items.Add(Tab("敵・戦闘",MeasuredBattles(rows)));if(rows.Any(r=>Get(r,"final_cards").ValueKind==JsonValueKind.Object)){t.Items.Add(Tab("最終デッキ",CardFilter(Inventory(rows,"final_cards","cards"))));t.Items.Add(Tab("カード使用回数",CardFilter(Inventory(rows,"card_uses","cards"))));t.Items.Add(Tab("最終所持レリック",Inventory(rows,"final_relics","relic")));return t;}t.Items.Add(Tab("カード",CardFilter(Items(rows,"cards"))));t.Items.Add(Tab("古代人の選択",Items(rows,"ancient")));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
+ static TabControl Stats(JsonElement[] rows){var t=new TabControl();int wins=rows.Count(Win),loss=rows.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False);t.Items.Add(Tab("基本統計",new ScrollViewer{Content=Overview(rows),VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));t.Items.Add(Tab("敵・戦闘",MeasuredBattles(rows)));if(rows.Any(r=>Get(r,"final_cards").ValueKind==JsonValueKind.Object)){t.Items.Add(Tab("最終デッキ",CardFilter(Inventory(rows,"final_cards","cards"))));t.Items.Add(Tab("カード使用回数",CardFilter(Inventory(rows,"card_uses","cards"))));t.Items.Add(Tab("最終所持レリック",Inventory(rows,"final_relics","relic")));return t;}t.Items.Add(Tab("カード",CardFilter(Items(rows,"cards"))));t.Items.Add(Tab("エンシェントレリック",AncientItems(rows)));t.Items.Add(Tab("レリック（出現・スキップ）",Items(rows,"relic")));return t;}
  static double? Score(JsonElement r)=>Get(r,"score").ValueKind==JsonValueKind.Number?Get(r,"score").GetDouble():null;
  UIElement AiPage(string character,string batchId,int asc){
  var panel=new DockPanel();var top=new StackPanel{Margin=new Thickness(8)};DockPanel.SetDock(top,Dock.Top);panel.Children.Add(top);
