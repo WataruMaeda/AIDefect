@@ -34,7 +34,7 @@ echo "Results: $out"
 AIDEFECT_EVAL_ENGINE="$work" "$src/.venv/bin/python" -I "$root/ai_evaluation.py" \
   --character HINAMORIMOD-HINAMORI_MOD --ckpt "$ckpt" \
   --asc "$asc-$asc" --runs "$runs" --envs 1 --device "$device" \
-  --seed-prefix HINATRANS --out "$out" \
+  --seed-prefix "${6:-HINATRANS}" --out "$out" \
   --req-extra '{"obs_format":28,"loop_cut":true,"stall_turns":20}' 9>&-
 "$src/.venv/bin/python" - "$out" "$runs" <<'PY'
 import json, sys
