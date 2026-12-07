@@ -132,7 +132,10 @@ def main():
                 show_items(batch_rows)
             return 0
         if mode!="run": raise ValueError("Unknown mode")
-        asc,n,device,model=args
+        asc,n,device,model=args[:4]
+        seed_prefix=args[4] if len(args)>4 else ('HINATRANS' if character=='HINAMORI' else 'TEST')
+        import re
+        if not re.fullmatch(r'[A-Z0-9]{1,12}',seed_prefix): raise ValueError('Invalid seed prefix')
         asc,n=int(asc),int(n)
         if not 0<=asc<=10 or not 1<=n<=100000 or device not in ("cpu","cuda"): raise ValueError("Invalid settings")
         if character=="HINAMORI" and not model:
@@ -151,10 +154,11 @@ def main():
         batch=uuid.uuid4().hex
         out=base/batch;out.mkdir()
         created=datetime.now(timezone.utc).isoformat()
-        cmd=[str(ENGINE/".venv/bin/python"),"-I",str(ROOT/"ai_evaluation.py"),"--character",character,"--ckpt",str(ckpt),"--asc",f"{asc}-{asc}","--runs",str(n),"--seed-prefix","TEST","--envs","1","--device",device,"--out",str(out),"--req-extra",json.dumps({"obs_format":28,"loop_cut":True,"stall_turns":20})]
+        cmd=[str(ENGINE/".venv/bin/python"),"-I",str(ROOT/"ai_evaluation.py"),"--character",character,"--ckpt",str(ckpt),"--asc",f"{asc}-{asc}","--runs",str(n),"--seed-prefix",seed_prefix,"--envs","1","--device",device,"--out",str(out),"--req-extra",json.dumps({"obs_format":28,"loop_cut":True,"stall_turns":20})]
         if character=="HINAMORI":
-            cmd=["bash",str(ROOT/"hinamori_inference.sh"),str(n),str(asc),device,str(ckpt),str(out)]
-        meta={"character":character,"asc":asc,"runs":n,"model":str(ckpt),"device":device,"game_version":"v0.114.0","command":cmd,"created":created}
+            cmd=["bash",str(ROOT/"hinamori_inference.sh"),str(n),str(asc),device,str(ckpt),str(out),seed_prefix]
+        meta={"character":character,"asc":asc,"runs":n,"model":str(ckpt),"device":device,"game_version":"v0.114.0","command":cmd,"created":created,"seed_prefix":seed_prefix}
+        print(f"計測シード識別子：{seed_prefix}",flush=True)
         with ckpt.open("rb") as f: meta["model_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
         (out/"settings.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
         db.execute("INSERT INTO batches VALUES(?,?,?,?,?,?,?,?,?,?)",(batch,character,asc,n,0,0,"running",str(out),str(ckpt),created));db.commit()
