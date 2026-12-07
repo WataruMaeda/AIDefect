@@ -187,19 +187,22 @@ def record_stuck(cfg,t,final,vocab):
             tokens=[]
             for x,f in zip(o.tok_ints,o.tok_feats):
                 if int(x[0]) not in (int(TokenKind.CREATURE),int(TokenKind.POWER),int(TokenKind.CARD),int(TokenKind.RELIC)): continue
-                tokens.append(dict(kind=TokenKind(int(x[0])).name,id=name(x[1]),zone=int(x[2]),owner=int(x[3]),features=[float(v) for v in f]))
-            return dict(floor=int(o.floor),hp=int(o.hp),header=[int(v) for v in o.header],tokens=tokens)
+                tokens.append(dict(kind=TokenKind(int(x[0])).name,id=name(x[1]),zone=int(x[2]),zone_name=Zone(int(x[2])).name if int(x[2]) in Zone._value2member_map_ else str(int(x[2])),owner=int(x[3]),features=[float(v) for v in f]))
+            return dict(floor=int(o.floor),hp=int(o.hp),header=[int(v) for v in getattr(o,"header",[])],tokens=tokens)
         history=[]
         start=max(0,len(t.actions)-100)
         for i in range(start,min(len(t.obs),len(t.actions))):
             o=t.obs[i]
             k,j,b,key=map(int,o.cand_ints[t.actions[i],:4])
             target=name(o.tok_ints[j,1]) if 0<=j<len(o.tok_ints) else name(key)
-            history.append(dict(step=i+1,action=ActionKind(k).name,target=target,state=snapshot(o)))
+            history.append(dict(step=i+1,action=ActionKind(k).name if k in ActionKind._value2member_map_ else str(k),target=target,choice=int(t.actions[i]),candidate=[k,j,b,key],state=snapshot(o)))
         signatures=Counter(json.dumps(x["state"]["tokens"],sort_keys=True) for x in history)
         row=dict(seed=(t.req or {}).get("seed"),version=int(t.version),floor=int(final.floor),steps=len(t.actions),history=history,final=snapshot(final),repeated_token_states=max(signatures.values(),default=0))
         with (Path(cfg.run_dir)/"stuck_diagnostics.jsonl").open("a",encoding="utf-8") as f:
             f.write(json.dumps(row,ensure_ascii=False)+"\n")
+            f.flush()
+            import os
+            os.fsync(f.fileno())
     except Exception:
         with (Path(cfg.run_dir)/"stuck_diagnostics_errors.log").open("a",encoding="utf-8") as f:
             traceback.print_exc(file=f)
