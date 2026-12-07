@@ -43,7 +43,7 @@ public sealed class ManagerWindow:Window {
  var name=new TextBox{Text="hinamori-training"};var steps=new TextBox{Text="10000"};var device=Choice(new[]{"cpu","cuda"});var envs=Choice(Enumerable.Range(1,16).Select(i=>i.ToString()),1);
  var asc=Choice(Enumerable.Range(0,11).Select(i=>"A"+i));
  var game=new TextBox{Text="/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2"};
- var trainMode=Choice(new[]{"既存モデルを再開","新規モデルを作成"});Field(settings,"学習方式",trainMode);Field(settings,"保存先モデル名",name);name.IsReadOnly=true;Field(basic,"追加学習ステップ",steps);Field(basic,"学習アセンション",asc);Field(basic,"デバイス",device);var seedMode=Choice(new[]{"ランダムシード（新規）","固定シード（従来）","シード識別子指定"});var seedPrefix=new TextBox{IsEnabled=false};Field(basic,"シード方式",seedMode);Field(basic,"シード識別子（再計測用）",seedPrefix);seedMode.SelectionChanged+=(_,_)=>seedPrefix.IsEnabled=seedMode.SelectedIndex==2;Field(basic,"並列環境数",envs);Field(basic,"ゲームのWSLパス",game);
+ var trainMode=Choice(new[]{"既存モデルを再開","新規モデルを作成"});Field(settings,"学習方式",trainMode);Field(settings,"保存先モデル名",name);name.IsReadOnly=true;Field(basic,"追加学習ステップ",steps);Field(basic,"学習アセンション",asc);Field(basic,"デバイス",device);Field(basic,"並列環境数",envs);Field(basic,"ゲームのWSLパス",game);
  var family=Choice(new[]{"アイアンクラッド（既定）"});var initial=Choice(new[]{"既定"});var initialPaths=new List<string>{""};var groups=new List<JsonElement[]>();
  Field(settings,"再開するモデル／新規学習の初期モデル",family);Field(settings,"バージョン",initial);
  string FamilyName(JsonElement e){var parts=Str(e,"path").Split('/');return parts.Length>=3&&parts[^2]=="checkpoints"?parts[^3]:parts.Length>=2?parts[^2]:Str(e,"name");}
@@ -206,7 +206,7 @@ public sealed class ManagerWindow:Window {
  var p=Page("計測条件設定");var ch=Characters();var asc=Choice(Enumerable.Range(0,11).Select(i=>i.ToString()),10);var device=Choice(new[]{"cpu","cuda"});var runs=new TextBox{Text="100"};var model=new TextBox();
  var basic=new StackPanel{Margin=new Thickness(12)};var settings=new StackPanel{Margin=new Thickness(12)};
  var pages=new TabControl();pages.Items.Add(Tab("基本設定",new ScrollViewer{Content=basic,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));pages.Items.Add(Tab("モデル設定",new ScrollViewer{Content=settings,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));
- Field(basic,"キャラクター",ch);Field(basic,"アセンション",asc);Field(basic,"ラン回数",runs);Field(basic,"デバイス",device);
+ Field(basic,"キャラクター",ch);Field(basic,"アセンション",asc);Field(basic,"ラン回数",runs);Field(basic,"デバイス",device);var seedMode=Choice(new[]{"ランダムシード（新規）","固定シード（従来）","シード識別子指定"});var seedPrefix=new TextBox{IsEnabled=false};Field(basic,"シード方式",seedMode);Field(basic,"シード識別子（再計測用）",seedPrefix);seedMode.SelectionChanged+=(_,_)=>seedPrefix.IsEnabled=seedMode.SelectedIndex==2;
  var mode=Choice(new[]{"学習済みモデル","既定モデル","ランダムAI","モデルファイル指定"});Field(settings,"AI方式",mode);
  var family=Choice(new[]{"保存済みモデルを読み込む"});Field(settings,"保存済みモデル",family);
  var saved=Choice(new[]{"バージョンを読み込む"});Field(settings,"バージョン",saved);Field(settings,"モデルのWSLパス（ファイル指定時）",model);var paths=new List<string>();
