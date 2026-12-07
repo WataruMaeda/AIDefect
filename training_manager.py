@@ -236,6 +236,9 @@ def recover(args, folder, session):
                             break
                         if len(read_jsonl(stuck)) > old_rows:
                             attempt_reason = "エンジン異常"
+                            deadline = time.monotonic() + 15
+                            while proc.poll() is None and time.monotonic() < deadline and not stop.exists():
+                                time.sleep(0.25)
                             break
                         if time.monotonic()-last > args.timeout:
                             attempt_reason = "進捗停止タイムアウト"
@@ -280,7 +283,14 @@ def recover(args, folder, session):
                     label = error_label(original + "\n" + str(row.get("reason",""))) if new_rows else attempt_reason
                     diagnostics = [d for d in read_jsonl(folder/"stuck_diagnostics.jsonl") if d.get("seed")==seed and d.get("version")==row.get("version")]
                     if diagnostics: row = {**row,"diagnostics":diagnostics[-1]}
-                    entry = {"date":datetime.datetime.now().astimezone().isoformat(),"message":label,"version":row.get("version",status.get("version")),"floor":row.get("floor"),"seed":seed,"steps":current,"original":original,"reproduction":row,"reason":attempt_reason}
+                    else:
+                        diagnostic_log = folder/"stuck_diagnostics_errors.log"
+                        row = {**row,"diagnostic_status":"詳細診断未保存"}
+                        if diagnostic_log.exists():
+                            row["diagnostic_error_tail"] = diagnostic_log.read_text(errors="replace")[-8000:]
+                    if "行動ステップ上限超過" in label:
+                        original = original or str(row.get("reason","")) + " / " + str(row.get("detail",""))
+                    entry = {"date":datetime.datetime.now().astimezone().isoformat(),"message":label,"version":row.get("version",status.get("version")),"floor":row.get("floor"),"seed":seed,"steps":current,"original":original,"reproduction":row,"reason":label if new_rows else attempt_reason}
                     with errors.open("a",encoding="utf-8") as f:
                         f.write(json.dumps(entry,ensure_ascii=False)+"\n")
                     emit({"state":"log","message":"異常検知："+label})
@@ -342,6 +352,11 @@ def main():
         for row in rows:
             if row.get("message","").startswith("未分類"):
                 row["message"] = error_label(str(row.get("original","")) + "\n" + str(row.get("reproduction",{}).get("reason","")))
+            if "行動ステップ上限超過" in row.get("message",""):
+                row["reason"] = row["message"]
+                if not row.get("original"):
+                    rep = row.get("reproduction",{})
+                    row["original"] = str(rep.get("reason","")) + " / " + str(rep.get("detail",""))
         emit(rows)
     if a.cmd == "archive":
         folder=model_dir(a.name)
