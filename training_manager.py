@@ -133,7 +133,7 @@ def list_models():
     for f in sorted(RESULTS.glob("*/latest.pt")):
         rows.append({"name":f.parent.name+"（最新）","path":str(f),"bytes":f.stat().st_size,**read_status(f.parent)})
         for p in sorted((f.parent/"checkpoints").glob("v*-s*.pt"),reverse=True):
-            m=re.fullmatch(r"v(\d+)-s(\d+)\.pt",p.name)
+            m=re.fullmatch(r"v(\d+)-s(\d+)(?:-.+)?\.pt",p.name)
             if m: rows.append({"name":f.parent.name+"（保存世代）","path":str(p),"bytes":p.stat().st_size,"version":int(m[1]),"total_steps":int(m[2])})
     return rows
 
@@ -311,6 +311,94 @@ def recover(args, folder, session):
     emit({"state":"finished","reason":reason,"exit":0 if not reason else 2,"elapsed":round(time.monotonic()-started),"checkpoint":str(folder/"latest.pt"),"errors":failures,"total_steps":current})
     return 0 if not reason and current >= target else 2
 
+def merge_models(source, target, adopt):
+    import hashlib
+    import contextlib
+    import sqlite3
+    src, dst = model_dir(source), model_dir(target)
+    if src == dst or adopt not in ("source", "target"):
+        raise ValueError("統合元・統合先・採用モデルを確認してください")
+    with contextlib.ExitStack() as stack:
+        for folder in sorted((src, dst)):
+            if not (folder/"latest.pt").is_file():
+                raise ValueError("保存済みモデルがありません")
+            lock = stack.enter_context((folder/"supervisor.lock").open("a"))
+            fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        lock = stack.enter_context((ROOT/".hinamori-probe.training.lock").open("a"))
+        fcntl.flock(lock, fcntl.LOCK_EX|fcntl.LOCK_NB)
+        if checkpoint_ascension(src) != checkpoint_ascension(dst):
+            raise ValueError("学習難易度が異なるモデルは統合できません")
+        backup = RESULTS/".model-backups"/uuid.uuid4().hex
+        backup.mkdir(parents=True)
+        stage = backup/"merged"
+        shutil.copytree(dst, stage, ignore=shutil.ignore_patterns("supervisor.lock","stop.request"))
+        def digest(p):
+            with p.open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
+        def preserve(p, label):
+            folder = stage/"checkpoints"
+            folder.mkdir(exist_ok=True)
+            if p.name == "latest.pt":
+                python = ROOT/"upstream/game-v0.114.0/.venv/bin/python"
+                v, n = json.loads(subprocess.check_output([str(python),"-c","import torch,sys,json; b=torch.load(sys.argv[1],map_location='cpu',weights_only=False); print(json.dumps([int(b['version']),int(b['total_steps'])]))",str(p)],text=True))
+                name = f"v{v:06d}-s{n}.pt"
+            else: name = p.name
+            out = folder/name
+            if out.exists() and digest(out)!=digest(p):
+                out = folder/(Path(name).stem+"-"+label+"-"+digest(p)[:12]+".pt")
+            if not out.exists(): shutil.copy2(p,out)
+            return str(dst/"checkpoints"/out.name)
+        mapping = {}
+        for folder in (dst,src):
+            for p in [folder/"latest.pt",*sorted((folder/"checkpoints").glob("v*-s*.pt"))]:
+                mapping[str(p)] = preserve(p,folder.name)
+        for p in src.glob("*.jsonl"):
+            out=stage/p.name
+            existing=read_jsonl(out)
+            seen={json.dumps(x,sort_keys=True,ensure_ascii=False) for x in existing}
+            with out.open("a",encoding="utf-8") as f:
+                for row in read_jsonl(p):
+                    key=json.dumps(row,sort_keys=True,ensure_ascii=False)
+                    if key in seen: continue
+                    seen.add(key)
+                    if isinstance(row,dict):
+                        row={**row,"merged_from":source}
+                        if p.name=="completed_rollouts.jsonl": row["id"]=source+":"+str(row["id"])
+                    f.write(json.dumps(row,ensure_ascii=False)+"\n")
+        for p in src.glob("*.log"):
+            with (stage/p.name).open("ab") as f:
+                f.write(("\n--- "+source+" ---\n").encode())
+                f.write(p.read_bytes())
+        if adopt=="source":
+            for name in ("latest.pt","status.json"):
+                if (src/name).exists(): shutil.copy2(src/name,stage/name)
+                else: (stage/name).unlink(missing_ok=True)
+        (stage/"merge_manifest.json").write_text(json.dumps(dict(source=source,target=target,adopt=adopt,paths=mapping),ensure_ascii=False,indent=2))
+        dbpath=RESULTS/"runs.sqlite3"
+        db=None
+        moved=[]
+        try:
+            if dbpath.exists():
+                db=sqlite3.connect(dbpath)
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("SELECT 1 FROM batches WHERE status='running' AND (model LIKE ? OR model LIKE ?)",(str(src)+"/%",str(dst)+"/%")).fetchone():
+                    raise ValueError("計測中のモデルは統合できません")
+                for old,new in mapping.items():
+                    db.execute("UPDATE batches SET model=? WHERE model=?",(new,old))
+            for folder in (dst,src):
+                saved=backup/folder.name
+                folder.rename(saved)
+                moved.append((folder,saved))
+            stage.rename(dst)
+            if db: db.commit()
+        except BaseException:
+            if db: db.rollback()
+            if dst.exists() and any(x[0]==dst for x in moved): dst.rename(stage)
+            for folder,saved in reversed(moved): saved.rename(folder)
+            raise
+        finally:
+            if db: db.close()
+        return {"backup":str(backup),"target":target,"adopt":adopt}
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -334,7 +422,17 @@ def main():
     e.add_argument("name")
     d = sub.add_parser("details")
     d.add_argument("name")
+    merge = sub.add_parser("merge")
+    merge.add_argument("source")
+    merge.add_argument("target")
+    merge.add_argument("adopt", choices=["source","target"])
     a = p.parse_args()
+    if a.cmd == "merge":
+        try: emit(merge_models(a.source,a.target,a.adopt))
+        except Exception as exc:
+            emit({"error":str(exc)})
+            return 2
+        return 0
     if a.cmd == "train":
         if a.steps < 1: p.error("steps must be positive")
         return supervise(a)
