@@ -64,7 +64,30 @@ public sealed class ManagerWindow:Window {
  trainMode.SelectionChanged+=(_,_)=>UpdateTrainingMode();
  var initialRefresh=Btn("初期モデル一覧更新",async ()=>{
  if(busy)return;busy=true;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await err);using var doc=JsonDocument.Parse(await output);var ordered=Arr(doc.RootElement.Clone()).GroupBy(FamilyName).OrderByDescending(g=>FamilyVersion(g.Key)).ThenByDescending(g=>g.Key,StringComparer.OrdinalIgnoreCase).ToArray();groups=ordered.Select(g=>g.OrderByDescending(e=>Number(e,"version")).ThenByDescending(e=>Str(e,"path").EndsWith("/latest.pt")).ToArray()).ToList();family.ItemsSource=ordered.Select(g=>g.Key).Concat(new[]{"アイアンクラッド（既定）"}).ToArray();family.SelectedIndex=0;SelectVersions();if(groups.Count==0)trainMode.SelectedIndex=1;UpdateTrainingMode();}catch(Exception){MessageBox.Show("初期モデル一覧を取得できませんでした");}finally{busy=false;}
- });settings.Children.Add(initialRefresh);
+ });settings.Children.Add(initialRefresh);settings.Children.Add(Btn("モデル統合",()=>{
+ if(busy)return;
+ var names=groups.Select(g=>FamilyName(g[0])).ToArray();
+ if(names.Length<2){MessageBox.Show("統合には2つ以上のモデルが必要です");return;}
+ var panel=new StackPanel{Margin=new Thickness(16)};
+ var source=Choice(names);var target=Choice(names,1);var adopt=Choice(new[]{"統合元の最新モデルを採用","統合先の最新モデルを採用"});
+ Field(panel,"統合元（一覧から除外）",source);Field(panel,"統合先（残す名前）",target);Field(panel,"学習再開に使用する重み",adopt);
+ panel.Children.Add(Text("重みの平均化は行いません。両方の保存世代と履歴を保持し、元データをバックアップします。"));
+ var w=new Window{Title="モデル統合",Width=650,Height=420,Owner=this,Content=panel};
+ var merge=Btn("統合を実行",async ()=>{
+ if(busy||source.SelectedIndex<0||target.SelectedIndex<0||source.Text==target.Text){MessageBox.Show("異なるモデルを選択してください");return;}
+ if(MessageBox.Show(source.Text+" → "+target.Text+"\n"+adopt.Text+"\n統合しますか？","確認",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+ busy=true;panel.IsEnabled=false;
+ try{
+ using var proc=Process.Start(TrainingCommand("merge",source.Text,target.Text,adopt.SelectedIndex==0?"source":"target"))!;
+ var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();
+ using var doc=JsonDocument.Parse(await output);
+ if(proc.ExitCode!=0){MessageBox.Show("統合失敗："+Str(doc.RootElement,"error"));return;}
+ MessageBox.Show("統合完了\nバックアップ："+Str(doc.RootElement,"backup"));w.Close();
+ }catch(Exception){MessageBox.Show("統合処理に失敗しました。バックアップとログを確認してください。");}
+ finally{busy=false;panel.IsEnabled=true;}
+ });
+ panel.Children.Add(merge);w.ShowDialog();initialRefresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+ }));
  p.Dispatcher.BeginInvoke(new Action(()=>initialRefresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))),System.Windows.Threading.DispatcherPriority.Loaded);
  var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};info.Children.Add(status);info.Children.Add(progress);
  var metrics=Text("累計 — / 勝率 — / 平均到達階 —");var clock=Text("経過 00:00:00 / 残り —");info.Children.Add(metrics);info.Children.Add(clock);
