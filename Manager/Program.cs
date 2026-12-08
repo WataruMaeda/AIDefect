@@ -20,7 +20,7 @@ public sealed class ManagerWindow:Window {
  ComboBox Characters(){var c=new ComboBox{ItemsSource=names,SelectedIndex=0,Margin=new Thickness(0,4,0,8)};return c;}
  static ComboBox Choice(IEnumerable<string> items,int index=0)=>new(){ItemsSource=items,SelectedIndex=index,Margin=new Thickness(0,4,0,8)};
  static void Field(StackPanel p,string name,Control c){p.Children.Add(Text(name));p.Children.Add(c);}
- void Home(){var p=Page("AIDefect Manager",false);p.Children.Add(Btn("計測 — 自動ラン",Measure));p.Children.Add(Btn("結果確認 — 全体・個別",Results));p.Children.Add(Btn("AI学習・モデル管理",Training));}
+ void Home(){var p=Page("AIDefect Manager",false);p.Children.Add(Btn("計測 — 自動ラン",Measure));p.Children.Add(Btn("結果確認 — 全体・個別",Results));p.Children.Add(Btn("AI学習・モデル管理",Training));p.Children.Add(Btn("リプレイ — 異常再現・行動確認",Replay));}
  ProcessStartInfo Command(params string[] args){var psi=new ProcessStartInfo("wsl.exe"){UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,CreateNoWindow=true,StandardOutputEncoding=System.Text.Encoding.UTF8,StandardErrorEncoding=System.Text.Encoding.UTF8};foreach(var a in new[]{"-d","Ubuntu-24.04","--cd","~","--exec","python3.12","AIDefect/manager.py"}.Concat(args))psi.ArgumentList.Add(a);return psi;}
  
  ProcessStartInfo TrainingCommand(params string[] args){
@@ -34,6 +34,61 @@ public sealed class ManagerWindow:Window {
  if(obj.StartsWith("POTION."))return action+"："+Localized("potions",obj.Substring(7),"title");
  var target=obj switch{"<pad>"=>"", "<unk>"=>"詳細不明","REWARD:CardReward"=>"カード報酬","REWARD:GoldReward"=>"ゴールド","MAPNODE:Monster"=>"通常戦闘","MAPNODE:Unknown"=>"不明の部屋","MAPNODE:RestSite"=>"休憩所","MAPNODE:Shop"=>"ショップ","MAPNODE:Elite"=>"エリート","MAPNODE:Treasure"=>"宝箱","MAPNODE:Boss"=>"ボス","MAPNODE:Ancient"=>"古代人","REST:HEAL"=>"休息","REST:SMITH"=>"強化","SHOP:CARD_REMOVAL"=>"カード削除","ALT:SKIP"=>"見送り",_=>"詳細未翻訳"};
  return action+(target.Length>0?"："+target:"");
+ }
+ void Replay(){
+ var p=Page("リプレイ");
+ var tabs=new TabControl();root.Children.Add(tabs);
+ var setup=new StackPanel{Margin=new Thickness(12)};
+ var result=new DockPanel{Margin=new Thickness(12)};
+ tabs.Items.Add(Tab("再現対象・実行",new ScrollViewer{Content=setup,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));
+ tabs.Items.Add(Tab("再現結果・行動確認",result));
+ var errors=Choice(Array.Empty<string>());JsonElement[] rows=Array.Empty<JsonElement>();
+ var game=new TextBox{Text="/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2"};
+ Field(setup,"学習エラー（行動履歴あり）",errors);Field(setup,"ゲームのWSLパス",game);
+ var status=Text("履歴を読み込んでください");setup.Children.Add(status);
+ var saved=Choice(Array.Empty<string>());var step=new TextBox{Text="1",Width=100};var bar=new StackPanel();
+ DockPanel.SetDock(bar,Dock.Top);result.Children.Add(bar);Field(bar,"保存済みリプレイ",saved);
+ var details=new TextBox{IsReadOnly=true,AcceptsReturn=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+ var actions=new WrapPanel();bar.Children.Add(actions);result.Children.Add(details);
+ ProcessStartInfo ReplayCommand(params string[] args){var psi=Command();psi.ArgumentList[6]="AIDefect/replay_manager.py";foreach(var a in args)psi.ArgumentList.Add(a);return psi;}
+ async Task<JsonElement> Read(params string[] args){
+ using var proc=Process.Start(ReplayCommand(args))!;var output=proc.StandardOutput.ReadToEndAsync();var err=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();
+ var raw=await output;if(proc.ExitCode!=0)throw new Exception("リプレイ情報を取得できませんでした。");
+ using var doc=JsonDocument.Parse(raw);return doc.RootElement.Clone();}
+ async Task RefreshSaved(){var data=await Read("saved");saved.ItemsSource=Arr(data).Select(x=>x.GetString()??"").ToArray();saved.SelectedIndex=0;}
+ string NameOf(string id){if(id.StartsWith("CARD."))return Localized("cards",id.Substring(5),"title");if(id.StartsWith("MONSTER."))return Localized("monsters",id.Substring(8),"title");if(id.StartsWith("POTION."))return Localized("potions",id.Substring(7),"title");return id;}
+ string State(JsonElement state){
+ var lines=new List<string>{$"階層：{Str(state,"floor")} / HP：{Str(state,"hp")} / {Str(state,"max_hp")}"};
+ if(state.TryGetProperty("tokens",out var ts))foreach(var t in Arr(ts)){
+ var kind=Str(t,"kind");var zone=Str(t,"zone");var id=Str(t,"id");
+ if(kind=="CREATURE"&&zone=="ENEMY"&&t.TryGetProperty("features",out var f)&&f.GetArrayLength()>=2)lines.Add($"敵：{NameOf(id)} HP {f[0]} / {f[1]}");
+ if(kind=="CARD"&&zone=="HAND")lines.Add("手札："+NameOf(id));
+ if(id=="POWER:HINAMORI_EMBER_STATE"||id=="POWER.HINAMORIMOD-CHANT_POWER")lines.Add((id.Contains("EMBER")?"火種：":"詠唱：")+t.GetProperty("features")[0].ToString());
+ }
+ return string.Join("\n",lines);}
+ void ShowSummary(JsonElement x){
+ var lines=new List<string>{$"結果：{Str(x,"status")}",$"シード：{Str(x,"seed")}",$"再生行動：{Str(x,"completed")} / {Str(x,"expected_steps")}"};
+ if(x.TryGetProperty("final",out var f))lines.Add(State(f));
+ if(x.TryGetProperty("frequent_actions",out var fa)){lines.Add("\n頻出行動");foreach(var a in Arr(fa))lines.Add($"{Str(a,"floor")}階：{(Str(a,"action")=="PLAY_CARD"?"カード使用："+NameOf(Str(a,"target")):ActionLabel(Str(a,"action")+":"+Str(a,"target")))} × {Str(a,"count")}");}
+ details.Text=string.Join("\n",lines);}
+ var refresh=Btn("学習エラー一覧更新",async ()=>{if(busy)return;busy=true;try{rows=Arr(await Read("list")).ToArray();errors.ItemsSource=rows.Select(x=>$"{Str(x,"date")} / {Str(x,"model")} / Ver.{Str(x,"version")} / {Str(x,"floor")}階 / {Str(x,"seed")} / {Str(x,"message")}").ToArray();errors.SelectedIndex=0;status.Text=$"再現可能な履歴：{rows.Length}件";}catch(Exception ex){status.Text=ex.Message;}finally{busy=false;}});
+ setup.Children.Add(refresh);
+ setup.Children.Add(Btn("リプレイ実行",async ()=>{
+ if(busy||errors.SelectedIndex<0)return;var row=rows[errors.SelectedIndex];busy=true;setup.IsEnabled=false;status.Text="再現準備中";
+ try{using var proc=Process.Start(ReplayCommand("run",Str(row,"model"),Str(row,"date"),Str(row,"seed"),game.Text))!;var err=proc.StandardError.ReadToEndAsync();string? line;
+ while((line=await proc.StandardOutput.ReadLineAsync())!=null){using var doc=JsonDocument.Parse(line);var x=doc.RootElement;
+ if(x.TryGetProperty("progress",out var progress))status.Text=progress.GetString();
+ if(x.TryGetProperty("summary",out var summary)){if(summary.ValueKind==JsonValueKind.Object){ShowSummary(summary);tabs.SelectedIndex=1;}status.Text=Str(x,"exit_code")=="0"?"再現処理終了":"再現失敗。ログ："+Str(x,"log");}
+ if(x.TryGetProperty("error",out var error))status.Text=error.GetString();}
+ await proc.WaitForExitAsync();await err;await RefreshSaved();
+ }catch(Exception){status.Text="リプレイ実行に失敗しました。";}finally{busy=false;setup.IsEnabled=true;}
+ }));
+ actions.Children.Add(Btn("保存一覧更新",async ()=>{if(busy)return;busy=true;try{await RefreshSaved();}catch(Exception ex){details.Text=ex.Message;}finally{busy=false;}}));
+ actions.Children.Add(Btn("概要表示",async ()=>{if(busy||saved.SelectedIndex<0)return;busy=true;try{ShowSummary(await Read("summary",saved.Text));}catch(Exception ex){details.Text=ex.Message;}finally{busy=false;}}));
+ actions.Children.Add(Text("行動番号"));actions.Children.Add(step);
+ async Task ShowStep(int delta){if(busy||saved.SelectedIndex<0||!int.TryParse(step.Text,out var n)||n+delta<1)return;busy=true;try{n+=delta;var x=await Read("step",saved.Text,n.ToString());var a=x.GetProperty("selected");details.Text=$"行動 {n}："+(Str(a,"action")=="PLAY_CARD"?"カード使用："+NameOf(Str(a,"a")):ActionLabel(Str(a,"action")+":"+Str(a,"key")))+"\n対象："+NameOf(Str(a,"b"))+"\n"+State(x.GetProperty("before"));step.Text=n.ToString();}catch(Exception ex){details.Text=ex.Message;}finally{busy=false;}}
+ actions.Children.Add(Btn("前へ",async ()=>await ShowStep(-1)));actions.Children.Add(Btn("表示",async ()=>await ShowStep(0)));actions.Children.Add(Btn("次へ",async ()=>await ShowStep(1)));
+ refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
  }
  void Training(){
  var p=Page("AI学習・モデル管理");
