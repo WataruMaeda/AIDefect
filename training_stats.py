@@ -197,7 +197,14 @@ def record_stuck(cfg,t,final,vocab):
             target=name(o.tok_ints[j,1]) if 0<=j<len(o.tok_ints) else name(key)
             history.append(dict(step=i+1,action=ActionKind(k).name if k in ActionKind._value2member_map_ else str(k),target=target,choice=int(t.actions[i]),candidate=[k,j,b,key],state=snapshot(o)))
         signatures=Counter(json.dumps(x["state"]["tokens"],sort_keys=True) for x in history)
-        row=dict(seed=(t.req or {}).get("seed"),version=int(t.version),floor=int(final.floor),steps=len(t.actions),history=history,final=snapshot(final),repeated_token_states=max(signatures.values(),default=0))
+        final_error=None
+        try:
+            final_state=snapshot(final)
+            final_state["tokens_available"]=True
+        except Exception as exc:
+            final_error=f"{type(exc).__name__}: {exc}"
+            final_state=dict(floor=int(getattr(final,"floor",-1)),hp=getattr(final,"hp",None),tokens=None,tokens_available=False)
+        row=dict(seed=(t.req or {}).get("seed"),version=int(t.version),floor=int(final.floor),steps=len(t.actions),history=history,final=final_state,final_snapshot_error=final_error,last_observed_state=history[-1]["state"] if history else None,repeated_token_states=max(signatures.values(),default=0))
         with (Path(cfg.run_dir)/"stuck_diagnostics.jsonl").open("a",encoding="utf-8") as f:
             f.write(json.dumps(row,ensure_ascii=False)+"\n")
             f.flush()
