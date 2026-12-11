@@ -477,12 +477,13 @@ public sealed class ManagerWindow:Window {
  }catch(Exception ex){status.Text=ex.Message;}finally{busy=false;load.IsEnabled=true;}
  });top.Children.Add(load);top.Children.Add(status);panel.Children.Add(tabs);return panel;
  }
- static FrameworkElement TierView(JsonElement[] rows,int chapter,bool only){
+ static FrameworkElement TierView(JsonElement[] rows,int chapter,bool only,bool pooled=false){
  var valid=rows.Where(r=>Get(r,"win").ValueKind is JsonValueKind.True or JsonValueKind.False).Where(r=>Get(r,"stuck").ValueKind!=JsonValueKind.True).Where(r=>Get(r,"cards").ValueKind==JsonValueKind.Object).ToArray();
  var panel=new DockPanel();var note=new StackPanel{Margin=new Thickness(8)};DockPanel.SetDock(note,Dock.Top);panel.Children.Add(note);
  note.Children.Add(Text($"有効なカード報酬記録：{valid.Length}/{rows.Length}ラン。選択率と提示ラン内の勝率差による暫定評価。"));
  note.Children.Add(Text("提示された全カードを評価。勝率差は取得・未取得ラン数に応じて補正します。章別集計でも勝敗はラン全体です。"));
- if(valid.Select(r=>Str(r,"asc")).Distinct().Count()>1||valid.Select(r=>Str(r,"version")).Distinct().Count()>1){note.Children.Add(Text("難易度・モデル世代を一つに絞ってください。"));return panel;}
+ if(valid.Select(r=>Str(r,"asc")).Distinct().Count()>1||(!pooled&&valid.Select(r=>Str(r,"version")).Distinct().Count()>1)){note.Children.Add(Text("難易度・モデル世代を一つに絞ってください。"));return panel;}
+ if(pooled)note.Children.Add(Text($"A10全モデル統合：{valid.Select(r=>Str(r,"version")).Distinct().Count()}種類の世代表記。全計測をラン単位で合算（同一シードの再計測も含む）。モデル性能やカード仕様の差は補正しません。"));
  var stats=new Dictionary<string,int[]>();
  foreach(var r in valid)foreach(var item in Get(r,"cards").EnumerateObject()){
  if(item.Name.StartsWith("_"))continue;var id=item.Name.StartsWith("CARD.")?item.Name.Substring(5):item.Name;
@@ -534,16 +535,19 @@ public sealed class ManagerWindow:Window {
  var hash=Str(b,"model_sha256");
  return name+" / 世代 "+string.Join(",",versions)+(hash.Length>=8?" / "+hash[..8]:"");
  }
+ bool Pooled()=>tierMode&&modelFilter.SelectedIndex==1;
  void FilterBatches(){
  loading=true;
  try{
- var index=modelFilter.SelectedIndex-1;
- filtered=index>=0&&index<modelKeys.Length?batches.Where(b=>ModelKey(b)==modelKeys[index]).ToArray():batches;
- batch.ItemsSource=new[]{$"すべての計測結果（{filtered.Sum(b=>Arr(Get(b,"rows")).Count())}ラン）"}.Concat(filtered.Select(BatchLabel)).ToArray();
+ var index=modelFilter.SelectedIndex-(tierMode?2:1);
+ asc.IsEnabled=!Pooled();batch.IsEnabled=!Pooled();
+ if(Pooled())asc.SelectedIndex=11;
+ filtered=Pooled()?batches.Where(b=>Arr(Get(b,"rows")).Any(r=>Str(r,"asc")=="10")).ToArray():index>=0&&index<modelKeys.Length?batches.Where(b=>ModelKey(b)==modelKeys[index]).ToArray():batches;
+ batch.ItemsSource=new[]{$"すべての計測結果（{filtered.Sum(b=>Arr(Get(b,"rows")).Count(r=>!Pooled()||Str(r,"asc")=="10"))}ラン）"}.Concat(filtered.Select(BatchLabel)).ToArray();
  batch.SelectedIndex=0;
  }finally{loading=false;}
  }
- void Render(){if(loading)return;var selected=batch.SelectedIndex;var rows=(selected>0?filtered.Skip(selected-1).Take(1):filtered).SelectMany(b=>Arr(Get(b,"rows"))).Where(r=>asc.SelectedIndex<=0||Str(r,"asc")== (asc.SelectedIndex-1).ToString()).ToArray();var previous=(tabs.SelectedItem as TabItem)?.Header?.ToString();while(tabs.Items.Count>1)tabs.Items.RemoveAt(1);if(tierMode){tabs.Items.Add(Tab("Tier表",TierView(rows,chapter.SelectedIndex,only.IsChecked==true)));tabs.SelectedIndex=1;return;}tabs.Items.Add(Tab("全体結果",Stats(rows)));var list=new DataGrid{AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,ItemsSource=rows.Select((r,i)=>new RunEntry(i+1,Str(r,"seed"),Str(r,"asc"),Win(r)?"勝利":Get(r,"win").ValueKind==JsonValueKind.False?"敗北":"不明",Str(r,"pos"),Str(r,"version"))).ToArray()};var individual=new TabControl();
+ void Render(){if(loading)return;var selected=batch.SelectedIndex;var rows=(selected>0?filtered.Skip(selected-1).Take(1):filtered).SelectMany(b=>Arr(Get(b,"rows"))).Where(r=>asc.SelectedIndex<=0||Str(r,"asc")== (asc.SelectedIndex-1).ToString()).ToArray();var previous=(tabs.SelectedItem as TabItem)?.Header?.ToString();while(tabs.Items.Count>1)tabs.Items.RemoveAt(1);if(tierMode){tabs.Items.Add(Tab("Tier表",TierView(rows,chapter.SelectedIndex,only.IsChecked==true,Pooled())));tabs.SelectedIndex=1;return;}tabs.Items.Add(Tab("全体結果",Stats(rows)));var list=new DataGrid{AutoGenerateColumns=true,IsReadOnly=true,CanUserAddRows=false,ItemsSource=rows.Select((r,i)=>new RunEntry(i+1,Str(r,"seed"),Str(r,"asc"),Win(r)?"勝利":Get(r,"win").ValueKind==JsonValueKind.False?"敗北":"不明",Str(r,"pos"),Str(r,"version"))).ToArray()};var individual=new TabControl();
  var d=new DockPanel();var detail=new ContentControl();
  var detailTab=Tab("ラン詳細",detail);detailTab.IsEnabled=false;
  void OpenRun(){
@@ -561,7 +565,7 @@ public sealed class ManagerWindow:Window {
  DockPanel.SetDock(open,Dock.Top);d.Children.Add(open);d.Children.Add(list);
  individual.Items.Add(Tab("ラン一覧",d));individual.Items.Add(detailTab);
  tabs.Items.Add(Tab("個別結果",individual));if(ids[ch.SelectedIndex]!="HINAMORI"&&(modelFilter.SelectedIndex<=0||selected>0))tabs.Items.Add(Tab("AI評価",AiPage(ids[ch.SelectedIndex],selected>0&&selected<=filtered.Length?Str(filtered[selected-1],"id"):"",asc.SelectedIndex-1)));var target=tabs.Items.OfType<TabItem>().FirstOrDefault(t=>t.Header?.ToString()==previous);tabs.SelectedItem=target??conditions;}
- async Task Load(){if(busy)return;busy=true;loading=true;ch.IsEnabled=false;status.Text="読み込み中";try{using var proc=Process.Start(Command("report",ids[ch.SelectedIndex]))!;var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();var output=await stdout;var error=await stderr;if(proc.ExitCode!=0)throw new Exception(error);var line=output.Split('\n').LastOrDefault(x=>x.StartsWith("REPORT_JSON:"))??throw new Exception("結果データなし");using var doc=JsonDocument.Parse(line["REPORT_JSON:".Length..]);batches=Arr(doc.RootElement.Clone()).ToArray();var groups=batches.GroupBy(ModelKey).ToArray();modelKeys=groups.Select(g=>g.Key).ToArray();modelFilter.ItemsSource=new[]{"すべてのモデル"}.Concat(groups.Select(g=>ModelLabel(g.First())+$"（{g.Sum(b=>Arr(Get(b,"rows")).Count())}ラン）")).ToArray();modelFilter.SelectedIndex=tierMode&&groups.Length>0?1:0;FilterBatches();status.Text=batches.Length==0?"計測データなし":"読み込み完了";}catch(Exception ex){batches=Array.Empty<JsonElement>();filtered=Array.Empty<JsonElement>();modelKeys=Array.Empty<string>();modelFilter.ItemsSource=null;batch.ItemsSource=null;status.Text=ex.Message;}finally{busy=false;loading=false;ch.IsEnabled=true;Render();}}
+ async Task Load(){if(busy)return;busy=true;loading=true;ch.IsEnabled=false;status.Text="読み込み中";try{using var proc=Process.Start(Command("report",ids[ch.SelectedIndex]))!;var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();var output=await stdout;var error=await stderr;if(proc.ExitCode!=0)throw new Exception(error);var line=output.Split('\n').LastOrDefault(x=>x.StartsWith("REPORT_JSON:"))??throw new Exception("結果データなし");using var doc=JsonDocument.Parse(line["REPORT_JSON:".Length..]);batches=Arr(doc.RootElement.Clone()).ToArray();var groups=batches.GroupBy(ModelKey).ToArray();modelKeys=groups.Select(g=>g.Key).ToArray();modelFilter.ItemsSource=(tierMode?new[]{"すべてのモデル","全モデル統合（A10）"}:new[]{"すべてのモデル"}).Concat(groups.Select(g=>ModelLabel(g.First())+$"（{g.Sum(b=>Arr(Get(b,"rows")).Count())}ラン）")).ToArray();modelFilter.SelectedIndex=tierMode&&groups.Length>0?2:0;FilterBatches();status.Text=batches.Length==0?"計測データなし":"読み込み完了";}catch(Exception ex){batches=Array.Empty<JsonElement>();filtered=Array.Empty<JsonElement>();modelKeys=Array.Empty<string>();modelFilter.ItemsSource=null;batch.ItemsSource=null;status.Text=ex.Message;}finally{busy=false;loading=false;ch.IsEnabled=true;Render();}}
  modelFilter.SelectionChanged+=(_,_)=>{if(!loading){FilterBatches();Render();}};batch.SelectionChanged+=(_,_)=>Render();asc.SelectionChanged+=(_,_)=>Render();chapter.SelectionChanged+=(_,_)=>Render();only.Checked+=(_,_)=>Render();only.Unchecked+=(_,_)=>Render();ch.SelectionChanged+=async (_,_)=>await Load();p.Children.Add(Btn("更新",async ()=>await Load()));p.Children.Add(Btn(tierMode?"Tier表を表示":"全体結果を表示",()=>{if(!busy&&tabs.Items.Count>1)tabs.SelectedIndex=1;}));tabs.SelectedIndex=0;_=Load();
  }
  public record RunEntry(int No,string Seed,string Asc,string 結果,string 到達情報,string Model);
