@@ -481,7 +481,7 @@ public sealed class ManagerWindow:Window {
  var valid=rows.Where(r=>Get(r,"win").ValueKind is JsonValueKind.True or JsonValueKind.False).Where(r=>Get(r,"stuck").ValueKind!=JsonValueKind.True).Where(r=>Get(r,"cards").ValueKind==JsonValueKind.Object).ToArray();
  var panel=new DockPanel();var note=new StackPanel{Margin=new Thickness(8)};DockPanel.SetDock(note,Dock.Top);panel.Children.Add(note);
  note.Children.Add(Text($"有効なカード報酬記録：{valid.Length}/{rows.Length}ラン。選択率と提示ラン内の勝率差による暫定評価。"));
- note.Children.Add(Text("提示30回・取得10ラン・未取得10ラン未満は未評価。章別集計でも勝敗はラン全体。選択による因果効果ではありません。"));
+ note.Children.Add(Text("提示された全カードを評価。勝率差は取得・未取得ラン数に応じて補正します。章別集計でも勝敗はラン全体です。"));
  if(valid.Select(r=>Str(r,"asc")).Distinct().Count()>1||valid.Select(r=>Str(r,"version")).Distinct().Count()>1){note.Children.Add(Text("難易度・モデル世代を一つに絞ってください。"));return panel;}
  var stats=new Dictionary<string,int[]>();
  foreach(var r in valid)foreach(var item in Get(r,"cards").EnumerateObject()){
@@ -497,19 +497,24 @@ public sealed class ManagerWindow:Window {
  double? P(int n,int d)=>d>0?100.0*n/d:null;
  var data=stats.Select(x=>{
  var a=x.Value;var pick=P(a[1],a[0]);var win=P(a[3],a[2]);var skip=P(a[5],a[4]);var diff=win-skip;
- double? score=a[0]>=30&&a[2]>=10&&a[4]>=10?Math.Clamp(50+0.6*(pick!.Value-50)+0.8*diff!.Value,0,100):null;
+ double weight=Math.Min(1.0,Math.Min(a[2],a[4])/10.0);
+ double? score=a[0]>0?Math.Round(Math.Clamp(50+0.8*(pick!.Value-50)+0.8*(diff??0)*weight,0,100),2):null;
+ var confidence=a[0]>=100?"高":a[0]>=30?"中":a[0]>=10?"低":"参考";
+ var comparison=weight>=1?"十分":weight>0?"不足":"比較不可";
  var tier=score is null?"未評価":score>=80?"S":score>=65?"A":score>=45?"B":score>=30?"C":"D";
- return new{Tier=tier,名称=Localized("cards",x.Key,"title"),スコア=score.HasValue?Math.Round(score.Value,2):(double?)null,提示=a[0],選択=a[1],選択率_pct=pick,取得ラン=a[2],取得時勝率_pct=win,未取得ラン=a[4],未取得時勝率_pct=skip,勝率差=diff,ID=x.Key};
+ return new{Tier=tier,名称=Localized("cards",x.Key,"title"),提示信頼度=confidence,勝率比較=comparison,スコア=score.HasValue?Math.Round(score.Value,2):(double?)null,提示=a[0],選択=a[1],選択率_pct=pick,取得ラン=a[2],取得時勝率_pct=win,未取得ラン=a[4],未取得時勝率_pct=skip,勝率差=diff.HasValue?Math.Round(diff.Value,2):(double?)null,ID=x.Key};
  }).OrderByDescending(x=>x.スコア).ThenBy(x=>x.名称).ToArray();
+ note.Children.Add(Text($"提示カード：{data.Length}枚 / 評価済み：{data.Count(x=>x.スコア.HasValue)}枚 / 未評価：{data.Count(x=>!x.スコア.HasValue)}枚（未提示カードは集計対象外）"));
  var tabs=new TabControl();panel.Children.Add(tabs);var board=new StackPanel{Margin=new Thickness(8)};
  foreach(var tier in new[]{"S","A","B","C","D","未評価"}){
  var band=new DockPanel{Margin=new Thickness(0,3,0,3)};
  var label=new TextBlock{Text=tier,Width=65,FontSize=18,FontWeight=FontWeights.Bold,Padding=new Thickness(8),Background=new SolidColorBrush((Color)ColorConverter.ConvertFromString(tier switch{"S"=>"#FF8080","A"=>"#FFBF80","B"=>"#FFE080","C"=>"#D5E88A","D"=>"#9BCE91",_=>"#CCCCCC"})),Foreground=Brushes.Black};
  DockPanel.SetDock(label,Dock.Left);band.Children.Add(label);var wrap=new WrapPanel();
- foreach(var x in data.Where(x=>x.Tier==tier)){var card=new Border{BorderBrush=Brushes.LightGray,BorderThickness=new Thickness(1),Padding=new Thickness(8),Margin=new Thickness(3),Child=Text(x.名称+(x.スコア.HasValue?$"  {x.スコア:F1}":""))};card.ToolTip=$"提示 {x.提示} / 選択 {x.選択} / 取得ラン {x.取得ラン} / 未取得ラン {x.未取得ラン}";wrap.Children.Add(card);}
+ foreach(var x in data.Where(x=>x.Tier==tier)){var card=new Border{BorderBrush=Brushes.LightGray,BorderThickness=new Thickness(1),Padding=new Thickness(8),Margin=new Thickness(3),Child=Text(x.名称+(x.スコア.HasValue?$"  {x.スコア:F1}":""))};card.ToolTip=$"提示 {x.提示} / 選択 {x.選択} / 取得ラン {x.取得ラン} / 未取得ラン {x.未取得ラン} / 提示信頼度 {x.提示信頼度} / 勝率比較 {x.勝率比較}";wrap.Children.Add(card);}
  band.Children.Add(wrap);board.Children.Add(band);}
  tabs.Items.Add(Tab("ランク表示",new ScrollViewer{Content=board,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));tabs.Items.Add(Tab("評価詳細",MakeGrid(data)));
- note.Children.Add(Text("暫定スコア＝50＋0.6×(選択率－50)＋0.8×(取得時勝率－未取得時勝率)。S:80以上、A:65以上、B:45以上、C:30以上。"));
+ note.Children.Add(Text("提示信頼度：100回以上＝高、30回以上＝中、10回以上＝低、それ未満＝参考。カード取得の因果効果ではありません。"));
+ note.Children.Add(Text("暫定スコア＝50＋0.8×(選択率－50)＋0.8×勝率差×補正係数。補正係数＝取得・未取得の少ない方のラン数÷10（最大1）。比較不可なら勝率差0。S:80以上、A:65以上、B:45以上、C:30以上。"));
  return panel;
  }
  void Results(bool tierMode=false){
