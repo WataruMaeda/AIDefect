@@ -511,7 +511,41 @@ public sealed class ManagerWindow:Window {
  var band=new DockPanel{Margin=new Thickness(0,3,0,3)};
  var label=new TextBlock{Text=tier,Width=65,FontSize=18,FontWeight=FontWeights.Bold,Padding=new Thickness(8),Background=new SolidColorBrush((Color)ColorConverter.ConvertFromString(tier switch{"S"=>"#FF8080","A"=>"#FFBF80","B"=>"#FFE080","C"=>"#D5E88A","D"=>"#9BCE91",_=>"#CCCCCC"})),Foreground=Brushes.Black};
  DockPanel.SetDock(label,Dock.Left);band.Children.Add(label);var wrap=new WrapPanel();
- foreach(var x in data.Where(x=>x.Tier==tier)){var card=new Border{BorderBrush=Brushes.LightGray,BorderThickness=new Thickness(1),Padding=new Thickness(8),Margin=new Thickness(3),Child=Text(x.名称+(x.スコア.HasValue?$"  {x.スコア:F1}":""))};card.ToolTip=$"提示 {x.提示} / 選択 {x.選択} / 取得ラン {x.取得ラン} / 未取得ラン {x.未取得ラン} / 提示信頼度 {x.提示信頼度} / 勝率比較 {x.勝率比較}";wrap.Children.Add(card);}
+ foreach(var x in data.Where(x=>x.Tier==tier)){
+ var card=new Button{Padding=new Thickness(8),Margin=new Thickness(3),Content=Text(x.名称+(x.スコア.HasValue?$"  {x.スコア:F1}":""))};
+ card.ToolTip="クリックして評価理由を確認";
+ card.Click+=(_,_)=>{
+ var a=stats[x.ID];double pick=x.選択率_pct??0;double weight=Math.Min(1.0,Math.Min(a[2],a[4])/10.0);
+ double selection=0.8*(pick-50),difference=0.8*((x.取得時勝率_pct-x.未取得時勝率_pct)??0)*weight;
+ double raw=50+selection+difference;
+ string F(double? n)=>n.HasValue?$"{n.Value:F2}%":"比較不可";
+ var lines=new List<string>{$"{x.名称} / Tier {x.Tier} / {x.スコア:F2}点","",
+ $"提示：{a[0]}回 / 選択：{a[1]}回（{pick:F2}%）",
+ $"取得ラン：{a[2]}（{a[3]}勝） / 勝率：{F(x.取得時勝率_pct)}",
+ $"未取得ラン：{a[4]}（{a[5]}勝） / 勝率：{F(x.未取得時勝率_pct)}",
+ $"提示信頼度：{x.提示信頼度} / 勝率比較：{x.勝率比較}","",
+ "スコアの内訳","基準点：50.00",
+ $"選択率による加減点：{selection:+0.00;-0.00;0.00}",
+ $"勝率差による加減点：{difference:+0.00;-0.00;0.00}（補正係数 {weight:F2}）",
+ $"補正前合計：{raw:F2} → 最終点：{x.スコア:F2}","",
+ "評価理由",
+ pick<50?"提示された際に選択される割合が50%未満のため減点されています。":"選択率が50%以上のため選択率による減点はありません。",
+ weight==0?"取得・未取得の一方に記録がなく、勝率差は評価に反映していません。":difference<0?"取得したランの勝率が未取得ランより低いため減点されています。":difference>0?"取得したランの勝率が未取得ランより高いため加点されています。":"勝率差による加減点はありません。",
+ weight>0&&weight<1?"比較ラン数が少ないため勝率差の影響を縮小しています。":"",
+ raw<0?"合計が0点未満のため0点に丸めています。":"","章別の提示・選択状況"};
+ for(int c=0;c<3;c++){
+ int offers=0,picks=0;
+ foreach(var run in valid)foreach(var item in Get(run,"cards").EnumerateObject()){
+ var id=item.Name.StartsWith("CARD.")?item.Name.Substring(5):item.Name;if(id!=x.ID)continue;
+ var v=Arr(item.Value).ToArray();if(v.Length!=6||v.Any(z=>z.ValueKind!=JsonValueKind.Number))continue;
+ offers+=v[c].GetInt32();picks+=v[c+3].GetInt32();}
+ lines.Add($"{c+1}章：提示 {offers} / 選択 {picks} / 選択率 {F(P(picks,offers))}");
+ }
+ lines.Add("");lines.Add("注意：章別内訳は全章の記録です。選択率・勝率差はカードの因果的な強さを示しません。AIの使用判断や相性、取得時のデッキ状況はこの集計だけでは特定できません。");
+ var dialog=new Window{Title="カード評価理由",Width=660,Height=650,Owner=Window.GetWindow(card),WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=new TextBox{Text=string.Join("\n",lines.Where(l=>l!=null)),IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(12)}};
+ dialog.ShowDialog();
+ };
+ wrap.Children.Add(card);}
  band.Children.Add(wrap);board.Children.Add(band);}
  tabs.Items.Add(Tab("ランク表示",new ScrollViewer{Content=board,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));tabs.Items.Add(Tab("評価詳細",MakeGrid(data)));
  note.Children.Add(Text("提示信頼度：100回以上＝高、30回以上＝中、10回以上＝低、それ未満＝参考。カード取得の因果効果ではありません。"));
