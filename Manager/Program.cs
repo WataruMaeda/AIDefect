@@ -272,7 +272,48 @@ var experiment=new StackPanel{Margin=new Thickness(12)};
  tabs.Items.Add(Tab("敵・戦闘",battlePanel));
  tabs.Items.Add(Tab("レリック",MakeGrid(Arr(Get(e,"relics")).Select(x=>new{名称=Localized("relic",Str(x,"id"),"title"),取得観測=Get(x,"gained").GetInt32(),古代人提示=Get(x,"offered").GetInt32(),古代人選択=Get(x,"picked").GetInt32(),ID=Str(x,"id")}).ToArray())));
  tabs.Items.Add(Tab("行動・イベント",MakeGrid(Arr(Get(e,"choices")).Select(x=>new{行動=ActionLabel(Str(x,"id")),回数=Get(x,"count").GetInt32(),調査用ID=Str(x,"id")}).ToArray())));
- new Window{Title="モデル詳細・学習履歴",Width=1100,Height=650,Owner=this,Content=tabs}.ShowDialog();
+ var modelName=name.Text;
+ var historyWindow=new Window{Title="モデル詳細・学習履歴",Width=1100,Height=650,Owner=this};
+ var historyPanel=new DockPanel();
+ var exportButton=Btn("分析レポート出力",async ()=>{
+ var dialog=new Microsoft.Win32.SaveFileDialog{Title="学習分析レポートを保存",Filter="JSONレポート (*.json)|*.json",FileName=$"AIDefect-training-{modelName}-{DateTime.Now:yyyyMMdd-HHmmss}.json",AddExtension=true,DefaultExt=".json"};
+ if(dialog.ShowDialog(historyWindow)!=true)return;
+ var stage=Text("学習記録を取得・集計中",16);var detail=Text("処理中…（件数を取得できない工程）");
+ var bar=new ProgressBar{Minimum=0,Maximum=100,IsIndeterminate=true,Height=22,Margin=new Thickness(0,12,0,8)};
+ var elapsed=Text("経過時間：00:00:00");var clock=Stopwatch.StartNew();
+ var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+ timer.Tick+=(_,_)=>elapsed.Text="経過時間："+clock.Elapsed.ToString(@"hh\:mm\:ss");
+ var panel=new StackPanel{Margin=new Thickness(24)};panel.Children.Add(stage);panel.Children.Add(bar);panel.Children.Add(detail);panel.Children.Add(elapsed);
+ var w=new Window{Title="学習分析レポート出力中",Owner=historyWindow,Width=480,SizeToContent=SizeToContent.Height,ResizeMode=ResizeMode.NoResize,WindowStartupLocation=WindowStartupLocation.CenterOwner,Content=panel};
+ bool done=false;Exception? failure=null;int count=0;
+ w.Closing+=(_,args)=>{if(!done)args.Cancel=true;};
+ IProgress<(int n,int total)> progress=new Progress<(int n,int total)>(v=>{if(done)return;stage.Text="日本語辞書を作成中";bar.IsIndeterminate=false;bar.Value=v.total==0?100:100.0*v.n/v.total;detail.Text=$"{v.n:N0} / {v.total:N0} 件（{bar.Value:F1}%）";});
+ w.Loaded+=async (_,_)=>{
+ timer.Start();
+ try{
+ using var process=Process.Start(TrainingCommand("report",modelName))!;
+ var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();await process.WaitForExitAsync();
+ if(process.ExitCode!=0)throw new Exception("学習を停止してから再実行してください。\n"+await stderr);
+ var raw=await stdout;
+ await Task.Run(()=>{
+ using var reportDoc=JsonDocument.Parse(raw);var data=reportDoc.RootElement;var summary=Get(data,"summary");
+ count=Arr(Get(data,"runs")).Count();
+ var cards=Arr(Get(summary,"cards")).ToArray();var relics=Arr(Get(summary,"relics")).ToArray();var enemies=Arr(Get(summary,"battles")).SelectMany(x=>Str(x,"id").Split(" + ")).Distinct().ToArray();
+ int total=cards.Length+relics.Length+enemies.Length,n=0;
+ var cardDict=new Dictionary<string,object>();var relicDict=new Dictionary<string,object>();var enemyDict=new Dictionary<string,string>();
+ foreach(var x in cards){var id=Str(x,"id");cardDict[id]=new{名称=Localized("cards",id,"title"),効果=Localized("cards",id,"description")};progress.Report((++n,total));}
+ foreach(var x in relics){var id=Str(x,"id");relicDict[id]=new{名称=Localized("relic",id,"title"),効果=Localized("relic",id,"description")};progress.Report((++n,total));}
+ foreach(var id in enemies){enemyDict[id]=Localized("monsters",id,"title");progress.Report((++n,total));}
+ w.Dispatcher.Invoke(()=>{stage.Text="JSONファイルを保存中";bar.IsIndeterminate=true;detail.Text="処理中…";});
+ var temp=dialog.FileName+"."+Guid.NewGuid().ToString("N")+".tmp";
+ try{using(var stream=System.IO.File.Create(temp)){JsonSerializer.Serialize(stream,new{形式="AIDefect学習分析レポート v1",モデル=modelName,出力日時=DateTimeOffset.Now,カード辞書=cardDict,レリック辞書=relicDict,敵辞書=enemyDict,学習データ=data},new JsonSerializerOptions{WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping});}System.IO.File.Move(temp,dialog.FileName,true);}finally{if(System.IO.File.Exists(temp))System.IO.File.Delete(temp);}
+ });
+ }catch(Exception ex){failure=ex;}finally{timer.Stop();done=true;w.Close();}
+ };
+ w.ShowDialog();
+ if(failure!=null)MessageBox.Show(historyWindow,"出力に失敗しました。\n"+failure.Message);else MessageBox.Show(historyWindow,$"学習分析レポートを保存しました。\n記録ラン数：{count:N0}\n所要時間：{clock.Elapsed:hh\\:mm\\:ss}\n{dialog.FileName}");
+ });
+ DockPanel.SetDock(exportButton,Dock.Bottom);historyPanel.Children.Add(exportButton);historyPanel.Children.Add(tabs);historyWindow.Content=historyPanel;historyWindow.ShowDialog();
  }catch(Exception){MessageBox.Show("学習統計の表示に失敗しました");}
  }));
  ch.SelectionChanged+=(_,_)=>{bool supported=ch.SelectedIndex>=0&&ids[ch.SelectedIndex]=="HINAMORI";start.IsEnabled=supported;settings.IsEnabled=supported;support.Text=supported?"学習対応済み":"このキャラクターの学習処理は未対応です";};
