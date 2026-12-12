@@ -293,7 +293,7 @@ var experiment=new StackPanel{Margin=new Thickness(12)};
  try{
  using var process=Process.Start(TrainingCommand("report",modelName))!;
  var stdout=process.StandardOutput.ReadToEndAsync();var stderr=process.StandardError.ReadToEndAsync();await process.WaitForExitAsync();
- if(process.ExitCode!=0)throw new Exception("学習を停止してから再実行してください。\n"+await stderr);
+ if(process.ExitCode!=0){var error=await stderr;var message=error.Contains("invalid choice")&&error.Contains("report")?"WSL側の学習管理プログラムが古い状態です。AIDefectを終了し、AIDefect.batで更新してください。":error.Contains("BlockingIOError")?"対象モデルの学習を停止してから再実行してください。":"学習レポートの取得に失敗しました。";throw new Exception(message+"\n"+error);}
  var raw=await stdout;
  await Task.Run(()=>{
  using var reportDoc=JsonDocument.Parse(raw);var data=reportDoc.RootElement;var summary=Get(data,"summary");
