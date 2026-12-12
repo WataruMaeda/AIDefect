@@ -52,6 +52,34 @@ def replace(path, old, new):
     if s.count(old) != 1:
         raise RuntimeError(f"Unexpected upstream source: {path}: {old}")
     p.write_text(s.replace(old, new))
+# Mix the policy with a targeted reward exploration distribution.
+replace("sts2rl/actor.py", "                wp_phi, pg_phi = {}, {}", '''                priority = json.loads(os.environ.get("AIDEFECT_TRAIN_PRIORITY", "{}"))
+                if priority.get("cards"):
+                    target = set(priority["cards"])
+                    mix = float(priority["rate"])
+                    for k, i in enumerate(ids):
+                        tr, o = trajs[i], obs[k]
+                        if tr.mode != MODE_RUN or o.decision != DecisionKind.CARD_REWARD or int(o.act) >= priority["chapter"]:
+                            continue
+                        counts = Counter()
+                        for old, action in zip(tr.obs, tr.actions):
+                            if old.decision == DecisionKind.CARD_REWARD and int(old.cand_ints[action,0]) == int(ActionKind.PICK_CARD_REWARD):
+                                counts[cand_name(old, action, vocab).removeprefix("CARD:").removeprefix("CARD.")] += 1
+                        eligible = [j for j in range(o.num_actions) if int(o.cand_ints[j,0]) == int(ActionKind.PICK_CARD_REWARD)
+                                    and (key := cand_name(o,j,vocab).removeprefix("CARD:").removeprefix("CARD.")) in target
+                                    and (not priority["limit"] or counts[key] < priority["limit"])]
+                        if not eligible:
+                            continue
+                        lp = torch.log_softmax(logits[k,:o.num_actions].float(), -1).detach().cpu().numpy()
+                        pi = np.exp(lp.astype(np.float64)); pi /= pi.sum()
+                        q = np.zeros_like(pi); q[eligible] = 1.0 / len(eligible)
+                        mu = (1-mix)*pi + mix*q
+                        a = int(rng.choice(len(mu), p=mu/mu.sum()))
+                        acts[k], logp[k], logp_mu[k] = a, lp[a], np.log(mu[a])
+                        forced[k] = True
+                        det[k] = False
+                        tr.choices["EXPLORE:priority_reward"] += 1
+                wp_phi, pg_phi = {}, {}''')
 char = "HINAMORIMOD-HINAMORI_MOD"
 ascension = int(os.environ["HINAMORI_ASCENSION"])
 # Full-run only: do not invent a synthetic combat curriculum or card pools.
