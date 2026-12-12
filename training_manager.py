@@ -172,6 +172,10 @@ def supervise(args):
             emit({"state":"log","message":"今回の実行時間："+str(datetime.timedelta(seconds=round(session["elapsed"])))})
 
 def recover(args, folder, session):
+    priority = json.loads(args.priority)
+    session["priority"] = priority
+    if priority:
+        emit({"state":"log","message":f"指定カード探索：{len(priority['cards'])}種類 / 探索率 {priority['rate']:.0%} / 第{priority['chapter']}章まで"})
     stop = folder / "stop.request"
     stop.unlink(missing_ok=True)
     env = dict(os.environ, HINAMORI_ENVS=str(args.envs), HINAMORI_ASCENSION=str(args.ascension), AIDEFECT_TRAIN_PRIORITY=json.dumps(priority), PYTHONUNBUFFERED="1")
