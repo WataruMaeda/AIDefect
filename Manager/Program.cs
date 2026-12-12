@@ -433,8 +433,60 @@ public sealed class ManagerWindow:Window {
  var panel=new DockPanel();
  var note=Text($"戦闘記録あり：{covered}/{rows.Length}ラン（戦闘履歴のない計測は集計対象外）");
  DockPanel.SetDock(note,Dock.Top);panel.Children.Add(note);
- panel.Children.Add(MakeGrid(counts.Select(x=>new{敵編成=Localized("encounters",x.Key.id,"title"),章=x.Key.act,戦闘種別=x.Key.room switch{"Boss"=>"ボス","Elite"=>"エリート","Monster"=>"通常戦闘",_=>"その他"},遭遇=x.Value[0],勝利=x.Value[1],敗北=x.Value[2],結果不明=x.Value[3],敗北率_pct=P(x.Value[2],x.Value[1]+x.Value[2]),敗因構成比_pct=P(x.Value[2],losses),ID=x.Key.id}).OrderByDescending(x=>x.敗北率_pct).ToArray()));
+ var grid=MakeGrid(counts.Select(x=>new{敵編成=Localized("encounters",x.Key.id,"title"),章=x.Key.act,戦闘種別=x.Key.room switch{"Boss"=>"ボス","Elite"=>"エリート","Monster"=>"通常戦闘",_=>"その他"},遭遇=x.Value[0],勝利=x.Value[1],敗北=x.Value[2],結果不明=x.Value[3],敗北率_pct=P(x.Value[2],x.Value[1]+x.Value[2]),敗因構成比_pct=P(x.Value[2],losses),ID=x.Key.id}).OrderByDescending(x=>x.敗北率_pct).ToArray());
+ var button=Btn("選択した敵の勝敗分析",()=>{
+ var item=grid.SelectedItem;if(item==null)return;
+ var id=item.GetType().GetProperty("ID")?.GetValue(item)?.ToString()??"";
+ var act=(int)item.GetType().GetProperty("章")!.GetValue(item)!;
+ ShowBattleAnalysis(rows,id,act);
+ });
+ button.IsEnabled=false;grid.SelectionChanged+=(_,_)=>button.IsEnabled=grid.SelectedItem!=null;
+ DockPanel.SetDock(button,Dock.Top);panel.Children.Add(button);panel.Children.Add(grid);
+ grid.MouseDoubleClick+=(_,_)=>{if(grid.SelectedItem!=null){var item=grid.SelectedItem;ShowBattleAnalysis(rows,item.GetType().GetProperty("ID")?.GetValue(item)?.ToString()??"",(int)item.GetType().GetProperty("章")!.GetValue(item)!);}};
  return panel;
+ }
+ static void ShowBattleAnalysis(JsonElement[] rows,string id,int act){
+ var samples=new List<(JsonElement c,JsonElement r,bool win)>();
+ foreach(var r in rows){
+ var cs=Arr(Get(r,"combats")).ToArray();
+ for(int i=0;i<cs.Length;i++){
+ var c=cs[i];if(Str(c,"encounter")!=id||Str(c,"act")!=(act-1).ToString())continue;
+ bool lost=i==cs.Length-1&&Str(c,"floor")==Str(r,"floor")&&!Win(r);
+ if(lost&&Get(r,"stuck").ValueKind==JsonValueKind.True)continue;
+ samples.Add((c,r,!lost));
+ }}
+ double? Num(JsonElement c,string k)=>Get(c,k).ValueKind==JsonValueKind.Number?Get(c,k).GetDouble():null;
+ double? Size(JsonElement c,string k){var v=Get(c,k);return v.ValueKind==JsonValueKind.Array?v.GetArrayLength():Num(c,k);}
+ double? Avg(IEnumerable<double?> a){var v=a.Where(x=>x.HasValue).Select(x=>x!.Value).ToArray();return v.Length==0?null:Math.Round(v.Average(),2);}
+ double? P(int n,int d)=>d==0?null:Math.Round(100.0*n/d,2);
+ double? HpRate(JsonElement c){var h=Num(c,"hp");var m=Num(c,"max_hp");return h.HasValue&&m.HasValue&&m.Value>0?100*h.Value/m.Value:null;}
+ string[]? InventoryIds(JsonElement c,string key){
+ var v=Get(c,key);
+ if(v.ValueKind==JsonValueKind.Array){var a=v.EnumerateArray().ToArray();if(a.All(x=>x.ValueKind==JsonValueKind.String))return a.Select(x=>x.GetString()!).Distinct().ToArray();}
+ return null;
+ }
+ var tabs=new TabControl();
+ var overview=new DockPanel();
+ var note=Text("戦闘開始時の記録を比較します。結果不明は除外。空欄は未記録。所持時勝率は因果関係を示すものではありません。");
+ DockPanel.SetDock(note,Dock.Top);overview.Children.Add(note);
+ overview.Children.Add(MakeGrid(new[]{true,false}.Select(w=>{
+ var a=samples.Where(x=>x.win==w).ToArray();
+ return new{結果=w?"勝利":"敗北",戦闘数=a.Length,平均開始HP=Avg(a.Select(x=>Num(x.c,"hp"))),平均最大HP=Avg(a.Select(x=>Num(x.c,"max_hp"))),開始HP割合_pct=Avg(a.Select(x=>HpRate(x.c))),平均デッキ枚数=Avg(a.Select(x=>Size(x.c,"deck"))),平均レリック数=Avg(a.Select(x=>Size(x.c,"relics"))),平均強化数=Avg(a.Select(x=>Size(x.c,"upgrades")))};
+ }).ToArray()));tabs.Items.Add(Tab("勝敗比較",overview));
+ foreach(var key in new[]{"deck","relics"}){
+ var known=samples.Select(x=>(ids:InventoryIds(x.c,key),win:x.win)).Where(x=>x.ids!=null).ToArray();
+ var all=known.SelectMany(x=>x.ids!).Distinct().ToArray();
+ var panel=new DockPanel();var info=Text($"個別ID記録あり：{known.Length}/{samples.Count}戦。枚数・個数のみの旧記録は対象外。");
+ DockPanel.SetDock(info,Dock.Top);panel.Children.Add(info);
+ panel.Children.Add(MakeGrid(all.Select(k=>{
+ var owned=known.Where(x=>x.ids!.Contains(k)).ToArray();var absent=known.Where(x=>!x.ids!.Contains(k)).ToArray();
+ var a=P(owned.Count(x=>x.win),owned.Length);var b=P(absent.Count(x=>x.win),absent.Length);
+ return new{名称=Localized(key=="deck"?"cards":"relic",k.StartsWith("CARD.")?k[5..]:k.StartsWith("RELIC.")?k[6..]:k,"title"),所持戦闘数=owned.Length,所持勝利=owned.Count(x=>x.win),所持敗北=owned.Count(x=>!x.win),所持勝率_pct=a,未所持戦闘数=absent.Length,未所持勝率_pct=b,勝率差=a-b,ID=k};
+ }).OrderByDescending(x=>x.所持戦闘数).ToArray()));
+ tabs.Items.Add(Tab(key=="deck"?"カード所持比較":"レリック所持比較",panel));
+ }
+ tabs.Items.Add(Tab("個別戦闘",MakeGrid(samples.Select(x=>new{結果=x.win?"勝利":"敗北",階層=Num(x.c,"floor"),開始HP=Num(x.c,"hp"),最大HP=Num(x.c,"max_hp"),開始HP割合_pct=HpRate(x.c),デッキ枚数=Size(x.c,"deck"),レリック数=Size(x.c,"relics"),シード=Str(x.r,"seed")}).OrderBy(x=>x.結果=="敗北"?0:1).ToArray())));
+ var window=new Window{Title=Localized("encounters",id,"title")+" — 勝敗分析",Width=1050,Height=650,Owner=Application.Current.MainWindow,Content=tabs};window.ShowDialog();
  }
  static FrameworkElement CardFilter(DataGrid grid){
  var panel=new DockPanel();
