@@ -144,6 +144,22 @@ public sealed class ManagerWindow:Window {
  panel.Children.Add(merge);w.ShowDialog();initialRefresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
  }));
  p.Dispatcher.BeginInvoke(new Action(()=>initialRefresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent))),System.Windows.Threading.DispatcherPriority.Loaded);
+var experiment=new StackPanel{Margin=new Thickness(12)};
+ var enablePriority=new CheckBox{Content="指定カード優先取得を有効にする"};
+ experiment.Children.Add(enablePriority);
+ var cap=Choice(new[]{"制限なし","1枚まで","2枚まで","3枚まで"});Field(experiment,"1種類あたりの報酬取得上限",cap);
+ var until=Choice(new[]{"第1章のみ","第2章まで","全章"},2);Field(experiment,"優先取得する章",until);
+ var checks=Locale("cards").Where(x=>x.Key.StartsWith("HINAMORIMOD-")&&x.Key.EndsWith(".title")).ToDictionary(x=>x.Key[..^6],x=>new CheckBox{Content=x.Value,ToolTip=Localized("cards",x.Key[..^6],"description"),Margin=new Thickness(0,3,0,3)});
+ void SelectSet(params string[] keys){foreach(var pair in checks)if(keys.Contains(pair.Key.Replace("HINAMORIMOD-","").Replace("_MOMO","")))pair.Value.IsChecked=true;}
+ var chant=new[]{"KIDO_PRODIGY","DEVOTED_HEART","CRAWLING_ROPE","DESIRE_TO_HELP","LIE"};
+ experiment.Children.Add(Btn("詠唱獲得軸",()=>SelectSet(chant)));
+ experiment.Children.Add(Btn("鬼道軸",()=>{SelectSet(chant.Concat(new[]{"KIDO_APPLICATION","FULL_INCANTATION","RESOLUTE_ACTION","ALLIED_RESCUE","KIDO_PRACTICE"}).ToArray());foreach(var c in checks.Values)if(c.Content?.ToString()?.StartsWith("破道の")==true||c.Content?.ToString()?.StartsWith("縛道の")==true)c.IsChecked=true;}));
+ experiment.Children.Add(Btn("火傷軸",()=>SelectSet("AS_A_LIEUTENANT","FLAME_EXPLOSION","TOBIUME_SUPPORT","TOBIUME_BLAZING_FLAME","TOBIUME_FOLLOW_UP_STRIKE","ABOLISHING_FLAMES","CRAWLING_FLAME","UNHEALED_WOUNDS")));
+ experiment.Children.Add(Btn("火種軸",()=>SelectSet("ORCHESTRATED_TRAGEDY","FLAME_RESTRAINT","ENTANGLED_FEELINGS","BLADE_OF_FURY","FALSE_TRUTH")));
+ experiment.Children.Add(Btn("全解除",()=>{foreach(var c in checks.Values)c.IsChecked=false;}));
+ foreach(var c in checks.Values)experiment.Children.Add(c);
+ var rate=Choice(new[]{"10%","25%","50%","75%","90%"},2);Field(experiment,"探索率（対象提示時）",rate);experiment.Children.Add(Text("通常のAI判断と指定カード探索を混合します。"));
+ pages.Items.Add(Tab("優先取得設定",new ScrollViewer{Content=experiment,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));
  var status=Text("待機中");var progress=new ProgressBar{Height=20,Maximum=100};info.Children.Add(status);info.Children.Add(progress);
  var metrics=Text("累計 — / 勝率 — / 平均到達階 —");var clock=Text("経過 00:00:00 / 残り —");info.Children.Add(metrics);info.Children.Add(clock);
  var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};
@@ -156,6 +172,11 @@ public sealed class ManagerWindow:Window {
  if(!Resume()&&(name.Text.Contains("--")||groups.Any(g=>string.Equals(FamilyName(g[0]),name.Text,StringComparison.OrdinalIgnoreCase)))){MessageBox.Show("新規モデルには未使用の名前を指定してください。連続ハイフンは使用できません。");return;}
  if(!System.Text.RegularExpressions.Regex.IsMatch(name.Text,@"^[A-Za-z0-9_-]{1,64}$")){MessageBox.Show("モデル名は英数字・ハイフン・アンダースコアのみ");return;}
  if(initial.SelectedIndex<0||initial.SelectedIndex>=initialPaths.Count){MessageBox.Show("初期モデルを選択してください");return;}
+ var priorityCards=checks.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToArray();
+ if(enablePriority.IsChecked==true&&priorityCards.Length==0){MessageBox.Show("探索対象カードを選択してください");return;}
+ var priorityJson=enablePriority.IsChecked==true?JsonSerializer.Serialize(new{cards=priorityCards,limit=cap.SelectedIndex,chapter=until.SelectedIndex+1,rate=new[]{0.1,0.25,0.5,0.75,0.9}[rate.SelectedIndex]}):"{}";
+ if(enablePriority.IsChecked==true&&Resume()&&MessageBox.Show("既存モデルの重みを更新します。探索用の新規モデルを推奨します。続けますか？","確認",MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;
+ experiment.IsEnabled=false;
  string initialPath=Resume()?"":initialPaths[initial.SelectedIndex];trainMode.IsEnabled=false;ch.IsEnabled=family.IsEnabled=initial.IsEnabled=initialRefresh.IsEnabled=false;pages.SelectedIndex=2;
  active=name.Text;busy=true;start!.IsEnabled=false;stop!.IsEnabled=true;models!.IsEnabled=false;name.IsEnabled=false;log.Clear();progress.Value=0;status.Text="起動中";
  long? baseline=null;long done=0;double speed=0;string result="";var watch=Stopwatch.StartNew();var began=DateTime.Now;
@@ -166,7 +187,7 @@ public sealed class ManagerWindow:Window {
  var remaining=speed>0?TimeSpan.FromSeconds(Math.Min(31536000,Math.Max(0,n-done)/speed)):(TimeSpan?)null;
  clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 経過 {Duration(watch.Elapsed)} / 残り "+(remaining.HasValue?Duration(remaining.Value):"計測中")+(remaining.HasValue?$" / 終了予定 {DateTime.Now.Add(remaining.Value):yyyy/MM/dd HH:mm:ss}":"");
  };timer.Start();
- try{using var proc=new Process{StartInfo=TrainingCommand("train",active,n.ToString(),device.Text,envs.Text,game.Text,"--initial",initialPath,"--ascension",asc.SelectedIndex.ToString())};
+ try{using var proc=new Process{StartInfo=TrainingCommand("train",active,n.ToString(),device.Text,envs.Text,game.Text,"--initial",initialPath,"--ascension",asc.SelectedIndex.ToString(),"--priority",priorityJson)};
  void Append(string? line){if(line==null)return;Dispatcher.BeginInvoke(new Action(()=>{
  try{using var doc=JsonDocument.Parse(line);var e=doc.RootElement;var state=Str(e,"state");if(state=="target"){baseline=Get(e,"baseline").GetInt64();status.Text="学習データ収集・PPO更新中";}else if(state=="log"){var msg=Str(e,"message");if(msg.Contains("ビルド準備中"))status.Text="ゲームエンジンのビルド中";else if(msg.Contains("MOD読み込み中"))status.Text="MOD読み込み中";else if(msg.Contains("雛森 PPO"))status.Text="モデル読み込み・学習準備中";log.AppendText(msg+Environment.NewLine);log.ScrollToEnd();}else if(state=="metrics"){var w=Str(e,"run_win_rate");metrics.Text=$"直近バッチ勝率 {(double.TryParse(w,System.Globalization.NumberStyles.Float,System.Globalization.CultureInfo.InvariantCulture,out var rate)?rate.ToString("P1"):"—")} / 平均到達階 {Str(e,"run_floor_mean")} / ラン数 {Str(e,"run_episodes")}";}else if(state=="progress"){
  var total=Get(e,"total_steps").GetInt64();if(Get(e,"baseline").ValueKind==JsonValueKind.Number)baseline=Get(e,"baseline").GetInt64();
@@ -177,7 +198,7 @@ public sealed class ManagerWindow:Window {
  }));}
  proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();
  if(proc.ExitCode==0){progress.Value=100;status.Text="学習完了 — "+status.Text;}else status.Text=string.IsNullOrWhiteSpace(result)?"中断または異常終了 — 詳細ログを確認":result;
- }catch(Exception ex){status.Text="処理に失敗しました。設定と調査用ログを確認してください。";}finally{timer.Stop();clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 終了 {DateTime.Now:yyyy/MM/dd HH:mm:ss} / 実行時間 {Duration(watch.Elapsed)} / 平均速度 {done/Math.Max(1,watch.Elapsed.TotalSeconds):F1} ステップ/秒";steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=asc.IsEnabled=true;busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;trainMode.IsEnabled=true;ch.IsEnabled=family.IsEnabled=initialRefresh.IsEnabled=true;initial.IsEnabled=!Resume();}
+ }catch(Exception ex){status.Text="処理に失敗しました。設定と調査用ログを確認してください。";}finally{experiment.IsEnabled=true;timer.Stop();clock.Text=$"開始 {began:yyyy/MM/dd HH:mm:ss} / 終了 {DateTime.Now:yyyy/MM/dd HH:mm:ss} / 実行時間 {Duration(watch.Elapsed)} / 平均速度 {done/Math.Max(1,watch.Elapsed.TotalSeconds):F1} ステップ/秒";steps.IsEnabled=device.IsEnabled=envs.IsEnabled=game.IsEnabled=asc.IsEnabled=true;busy=false;start.IsEnabled=true;stop.IsEnabled=false;models.IsEnabled=true;name.IsEnabled=true;trainMode.IsEnabled=true;ch.IsEnabled=family.IsEnabled=initialRefresh.IsEnabled=true;initial.IsEnabled=!Resume();}
  });
  stop=Btn("中断・保存",async ()=>{try{using var proc=Process.Start(TrainingCommand("stop",active))!;await proc.WaitForExitAsync();status.Text="中断要求送信";}catch(Exception ex){status.Text=ex.Message;}});stop.IsEnabled=false;
  models=Btn("保存済みモデル一覧",async ()=>{if(busy)return;try{using var proc=Process.Start(TrainingCommand("models"))!;var output=proc.StandardOutput.ReadToEndAsync();var error=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();if(proc.ExitCode!=0)throw new Exception(await error);using var doc=JsonDocument.Parse(await output);var rows=Arr(doc.RootElement).Select(e=>new{モデル=Str(e,"name"),Version=Str(e,"version"),ステップ=Str(e,"total_steps"),パス=Str(e,"path")}).ToArray();var w=new Window{Title="保存済みモデル",Width=850,Height=400,Owner=this,Content=MakeGrid(rows)};w.ShowDialog();}catch(Exception ex){status.Text=ex.Message;}});
