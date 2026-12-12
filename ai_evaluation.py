@@ -106,6 +106,27 @@ if __name__=="__main__":
             key = str(zone) + ":" + key
             powers[key] = max(powers.get(key, 0), float(o.tok_feats[j,0]))
 
+    priority = json.loads(__import__("os").environ.get("AIDEFECT_PRIORITY", "{}"))
+    targets = set(priority.get("cards", []))
+    def priority_action(o, a, vocab, rewards, probs):
+        if not targets or o.decision.name != "CARD_REWARD" or int(o.act) >= priority.get("chapter", 3):
+            return a
+        counts = {}
+        for row in rewards:
+            for option in row["options"]:
+                if option["selected"] and option["card"]:
+                    key = option["card"].removeprefix("CARD.")
+                    counts[key] = counts.get(key, 0) + 1
+        candidates = []
+        for i,c in enumerate(o.cand_ints[:o.num_actions]):
+            j = int(c[1])
+            if int(c[0]) != 7 or not 0 <= j < len(o.tok_ints) or int(o.tok_ints[j,0]) != 4:
+                continue
+            key = vocab[int(o.tok_ints[j,1])].removeprefix("CARD.")
+            if key in targets and (not priority.get("limit") or counts.get(key,0) < priority["limit"]):
+                candidates.append(i)
+        return a if a in candidates or not candidates else max(candidates,key=lambda i: float(probs[i]))
+
     source = textwrap.dedent(inspect.getsource(evaluator.play))
     def patch(old, new):
         global source
@@ -114,10 +135,10 @@ if __name__=="__main__":
         source = source.replace(old, new, 1)
     patch("ancients: dict[int, dict] = {}", "ancients: dict[int, dict] = {}\n        analysis_rewards = {}")
     patch("offers[i] = {}", "offers[i] = {}\n            analysis_rewards[i] = []")
-    patch('"cards": card_counts(offers.pop(i, {}))', '"analysis_schema": 2, "reward_decisions": analysis_rewards.pop(i, []), "cards": card_counts(offers.pop(i, {}))')
+    patch('"cards": card_counts(offers.pop(i, {}))', '"analysis_schema": 2, "priority": priority, "reward_decisions": analysis_rewards.pop(i, []), "cards": card_counts(offers.pop(i, {}))')
     patch('combats[i].append(o.extra["combat"])', 'combats[i].append(dict(o.extra["combat"], **analysis_inventory(o, vocab, snap_of.get(i))))')
-    patch("for k, (i, a) in enumerate(zip(ids, acts)):", "for k, (i, a) in enumerate(zip(ids, acts)):\n                if mode_of[i] == MODE_RUN:\n                    analysis_action(obs[i], a, vocab, combats[i][-1] if combats[i] else None, analysis_rewards[i], probs[k])")
-    evaluator.__dict__.update(analysis_inventory=analysis_inventory, analysis_action=analysis_action)
+    patch("for k, (i, a) in enumerate(zip(ids, acts)):", "for k, (i, a) in enumerate(zip(ids, acts)):\n                if mode_of[i] == MODE_RUN:\n                    original_action = a\n                    a = priority_action(obs[i], a, vocab, analysis_rewards[i], probs[k])\n                    analysis_action(obs[i], a, vocab, combats[i][-1] if combats[i] else None, analysis_rewards[i], probs[k])\n                    if obs[i].decision.name == \"CARD_REWARD\":\n                        analysis_rewards[i][-1].update(original_action=int(original_action), forced=bool(a != original_action))")
+    evaluator.__dict__.update(analysis_inventory=analysis_inventory, analysis_action=analysis_action, priority_action=priority_action, priority=priority)
     exec(compile(source, "<analysis-evaluator>", "exec"), evaluator.__dict__)
     original=evaluator.describe
     def describe(obs,action,probs):
