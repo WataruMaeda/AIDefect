@@ -110,7 +110,7 @@ def main():
                     settings=json.loads((Path(path)/"settings.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     pass
-                batches.append(dict(id=bid,created=created,asc=asc,requested=requested,status=status,model=model,model_sha256=settings.get("model_sha256",""),rows=rows))
+                batches.append(dict(id=bid,created=created,asc=asc,requested=requested,status=status,model=model,model_sha256=settings.get("model_sha256",""),priority=settings.get("priority",{}),rows=rows))
             print("REPORT_JSON:"+json.dumps(batches,ensure_ascii=True))
             return 0
         if mode=="history":
@@ -136,6 +136,11 @@ def main():
         seed_prefix=args[4] if len(args)>4 else ('HINATRANS' if character=='HINAMORI' else 'TEST')
         import re
         if not re.fullmatch(r'[A-Z0-9]{1,12}',seed_prefix): raise ValueError('Invalid seed prefix')
+        priority=json.loads(args[5]) if len(args)>5 else {}
+        if priority:
+            if character!="HINAMORI" or not model: raise ValueError("優先取得は雛森の学習済みAI専用です")
+            if not isinstance(priority.get("cards"),list) or not all(isinstance(c,str) and re.fullmatch(r'HINAMORIMOD-[A-Z0-9_]+',c) for c in priority["cards"]): raise ValueError("対象カードが不正です")
+            if priority.get("chapter") not in (1,2,3) or priority.get("limit") not in (0,1,2,3): raise ValueError("取得条件が不正です")
         asc,n=int(asc),int(n)
         if not 0<=asc<=10 or not 1<=n<=100000 or device not in ("cpu","cuda"): raise ValueError("Invalid settings")
         if character=="HINAMORI" and not model:
@@ -157,7 +162,7 @@ def main():
         cmd=[str(ENGINE/".venv/bin/python"),"-I",str(ROOT/"ai_evaluation.py"),"--character",character,"--ckpt",str(ckpt),"--asc",f"{asc}-{asc}","--runs",str(n),"--seed-prefix",seed_prefix,"--envs","1","--device",device,"--out",str(out),"--req-extra",json.dumps({"obs_format":28,"loop_cut":True,"stall_turns":20})]
         if character=="HINAMORI":
             cmd=["bash",str(ROOT/"hinamori_inference.sh"),str(n),str(asc),device,str(ckpt),str(out),seed_prefix]
-        meta={"character":character,"asc":asc,"runs":n,"model":str(ckpt),"device":device,"game_version":"v0.114.0","command":cmd,"created":created,"seed_prefix":seed_prefix}
+        meta={"character":character,"asc":asc,"runs":n,"model":str(ckpt),"device":device,"game_version":"v0.114.0","command":cmd,"created":created,"seed_prefix":seed_prefix,"priority":priority}
         print(f"計測シード識別子：{seed_prefix}",flush=True)
         with ckpt.open("rb") as f: meta["model_sha256"]=hashlib.file_digest(f,"sha256").hexdigest()
         (out/"settings.json").write_text(json.dumps(meta,indent=2),encoding="utf-8")
@@ -196,6 +201,7 @@ def main():
                 env=os.environ.copy()
                 env.setdefault("STS2_DIR","/mnt/d/SteamLibrary/steamapps/common/Slay the Spire 2")
                 env["PYTHONUNBUFFERED"]="1"
+                env["AIDEFECT_PRIORITY"]=json.dumps(priority)
                 with subprocess.Popen(cmd,env=env,cwd=ENGINE,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding="utf-8",errors="replace") as p:
                     for line in p.stdout:
                         print(japanese_log(line),end="",flush=True);log.write(line);log.flush()
