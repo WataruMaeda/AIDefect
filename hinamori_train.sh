@@ -70,6 +70,17 @@ replace("sts2rl/actor.py", "                wp_phi, pg_phi = {}, {}", '''       
                                     and (not priority["limit"] or counts[key] < priority["limit"])]
                         if not eligible:
                             continue
+                        if priority.get("mode", "intervention") == "intervention":
+                            if rng.random() < mix:
+                                a = int(rng.choice(eligible))
+                                lp = torch.log_softmax(logits[k,:o.num_actions].float(), -1).detach().cpu().numpy()
+                                acts[k], logp[k], logp_mu[k] = a, lp[a], lp[a]
+                                forced[k] = True
+                                det[k] = True
+                                tr.choices["INTERVENTION:" + cand_name(o,a,vocab)] += 1
+                            else:
+                                tr.choices["NATURAL_PRIORITY:" + cand_name(o,int(acts[k]),vocab)] += 1
+                            continue
                         lp = torch.log_softmax(logits[k,:o.num_actions].float(), -1).detach().cpu().numpy()
                         pi = np.exp(lp.astype(np.float64)); pi /= pi.sum()
                         q = np.zeros_like(pi); q[eligible] = 1.0 / len(eligible)
@@ -80,6 +91,14 @@ replace("sts2rl/actor.py", "                wp_phi, pg_phi = {}, {}", '''       
                         det[k] = False
                         tr.choices["EXPLORE:priority_reward"] += 1
                 wp_phi, pg_phi = {}, {}''')
+# forced + det identifies an external intervention, not a policy decision.
+replace("sts2rl/train.py", "for grp in (fresh & macro & ~legacy, fresh & ~macro & ~det):",
+    "for grp in (fresh & macro & ~legacy & ~det, fresh & ~macro & ~det):")
+replace("sts2rl/train.py", '"ppo_klp": old_logp, "ppo_klw": (~forced).astype(np.float32), "ppo_g": diag_g}',
+    '"ppo_klp": old_logp, "ppo_klw": (~forced).astype(np.float32), "ppo_g": diag_g, "intervention": (forced & det).astype(np.float32)}')
+replace("sts2rl/train.py", 'if cfg.combat_only_pi:      #', 'ent_w = ent_w * (1 - b["intervention"])\n                    if cfg.combat_only_pi:      #')
+replace("sts2rl/train.py", '/ W.sum()', '/ W.sum().clamp(min=1e-8)')
+replace("sts2rl/train.py", 't["legacy"] = t["forced"] if not t["mu_ok"] else np.zeros(t["len"], bool)', 't["legacy"] = (t["forced"] if not t["mu_ok"] else np.zeros(t["len"], bool)) & ~np.asarray(t.get("det", np.zeros(t["len"], bool)), dtype=bool)')
 char = "HINAMORIMOD-HINAMORI_MOD"
 ascension = int(os.environ["HINAMORI_ASCENSION"])
 # Full-run only: do not invent a synthetic combat curriculum or card pools.
@@ -146,6 +165,10 @@ else:
 cfg.update(run_dir=str(run), actor_device=device, learner_device=device,
            envs_per_actor=int(os.environ["HINAMORI_ENVS"]),
            run_segment_steps=0, total_steps=previous+steps, seed=int(cfg.get("seed",0))+1+int(os.environ.get("HINAMORI_RETRY_SEED_OFFSET","0")))
+priority = json.loads(os.environ.get("AIDEFECT_TRAIN_PRIORITY", "{}"))
+if priority.get("cards") and priority.get("mode", "intervention") == "intervention":
+    # Avoid paths that may discard the intervention marker.
+    cfg.update(macro_cross_segment=False, run_replay_frac=0.0, combat_anchor_coef=0.0, ppg_every=0, explore_offpolicy=True)
 (run/"launch.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
 print(f"雛森 PPO: A{ascension} / {previous} → {previous+steps} decisions / {device}", flush=True)
 PY
