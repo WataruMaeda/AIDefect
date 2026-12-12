@@ -652,8 +652,40 @@ public sealed class ManagerWindow:Window {
  DockPanel.SetDock(open,Dock.Top);d.Children.Add(open);d.Children.Add(list);
  individual.Items.Add(Tab("ラン一覧",d));individual.Items.Add(detailTab);
  tabs.Items.Add(Tab("個別結果",individual));if(ids[ch.SelectedIndex]!="HINAMORI"&&(modelFilter.SelectedIndex<=0||selected>0))tabs.Items.Add(Tab("AI評価",AiPage(ids[ch.SelectedIndex],selected>0&&selected<=filtered.Length?Str(filtered[selected-1],"id"):"",asc.SelectedIndex-1)));var target=tabs.Items.OfType<TabItem>().FirstOrDefault(t=>t.Header?.ToString()==previous);tabs.SelectedItem=target??conditions;}
+ void ExportReport(){
+ if(busy||loading)return;
+ try{
+ var selected=batch.SelectedIndex;
+ var groups=(selected>0?filtered.Skip(selected-1).Take(1):filtered).Select(b=>new{
+ 計測ID=Str(b,"id"),日時=Str(b,"created"),モデル=ModelLabel(b),モデルハッシュ=Str(b,"model_sha256"),
+ ラン=Arr(Get(b,"rows")).Where(r=>asc.SelectedIndex<=0||Str(r,"asc")== (asc.SelectedIndex-1).ToString()).ToArray()
+ }).Where(b=>b.ラン.Length>0).ToArray();
+ var runs=groups.SelectMany(b=>b.ラン).ToArray();
+ if(runs.Length==0){MessageBox.Show("出力対象の計測結果がありません。");return;}
+ var cardIds=new HashSet<string>();var relicIds=new HashSet<string>();var enemyIds=new HashSet<string>();
+ void AddKeys(JsonElement r,string field,HashSet<string> set){var v=Get(r,field);if(v.ValueKind==JsonValueKind.Object)foreach(var p in v.EnumerateObject())set.Add(p.Name);}
+ foreach(var r in runs){
+ AddKeys(r,"cards",cardIds);AddKeys(r,"final_cards",cardIds);AddKeys(r,"card_uses",cardIds);AddKeys(r,"relic",relicIds);AddKeys(r,"final_relics",relicIds);
+ foreach(var c in Arr(Get(r,"combats"))){enemyIds.Add(Str(c,"encounter"));foreach(var k in new[]{"deck","relics"})foreach(var v in Arr(Get(c,k)))if(v.ValueKind==JsonValueKind.String)(k=="deck"?cardIds:relicIds).Add(v.GetString()!);}
+ }
+ string Normalize(string id,string prefix)=>id.StartsWith(prefix)?id[prefix.Length..]:id;
+ var report=new{
+ 形式="AIDefect分析レポート v1",出力日時=DateTimeOffset.Now,キャラクター=names[ch.SelectedIndex],モデル条件=modelFilter.Text,計測条件=batch.Text,アセンション条件=asc.Text,章条件=tierMode?chapter.Text:"全章",雛森専用カード表示=tierMode&&only.IsChecked==true,
+ 概要=new{ラン数=runs.Length,勝利=runs.Count(Win),敗北=runs.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False&&Get(x,"stuck").ValueKind!=JsonValueKind.True),異常終了=runs.Count(x=>Get(x,"stuck").ValueKind==JsonValueKind.True),戦闘記録あり=runs.Count(x=>Arr(Get(x,"combats")).Any()),カード報酬記録あり=runs.Count(x=>Get(x,"cards").ValueKind==JsonValueKind.Object)},
+ カード辞書=cardIds.OrderBy(x=>x).ToDictionary(x=>x,x=>new{名称=Localized("cards",Normalize(x,"CARD."),"title"),効果=Localized("cards",Normalize(x,"CARD."),"description")}),
+ レリック辞書=relicIds.OrderBy(x=>x).ToDictionary(x=>x,x=>new{名称=Localized("relic",Normalize(x,"RELIC."),"title"),効果=Localized("relic",Normalize(x,"RELIC."),"description")}),
+ 敵辞書=enemyIds.OrderBy(x=>x).ToDictionary(x=>x,x=>Localized("encounters",x,"title")),
+ 注意="ランの元データを保存。章・専用カードの条件はTier表示条件として記録し、元データは削除しません。戦闘開始時の記録のみの場合、使用履歴や個別所持IDは推定できません。同一シードの再計測を含みます。",
+ 計測結果=groups
+ };
+ var dialog=new Microsoft.Win32.SaveFileDialog{Title="ChatGPT分析用レポートを保存",Filter="JSONレポート (*.json)|*.json",FileName=$"AIDefect-report-{ids[ch.SelectedIndex]}-{DateTime.Now:yyyyMMdd-HHmmss}.json",AddExtension=true,DefaultExt=".json"};
+ if(dialog.ShowDialog()!=true)return;
+ System.IO.File.WriteAllText(dialog.FileName,JsonSerializer.Serialize(report,new JsonSerializerOptions{Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,WriteIndented=false}),new System.Text.UTF8Encoding(false));
+ MessageBox.Show($"分析レポートを保存しました。\\n{runs.Length}ラン\\n{dialog.FileName}\\nChatGPTにこのファイルを添付してください。");
+ }catch(Exception ex){MessageBox.Show("レポート出力に失敗しました："+ex.Message);}
+ }
  async Task Load(){if(busy)return;busy=true;loading=true;ch.IsEnabled=false;status.Text="読み込み中";try{using var proc=Process.Start(Command("report",ids[ch.SelectedIndex]))!;var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();var output=await stdout;var error=await stderr;if(proc.ExitCode!=0)throw new Exception(error);var line=output.Split('\n').LastOrDefault(x=>x.StartsWith("REPORT_JSON:"))??throw new Exception("結果データなし");using var doc=JsonDocument.Parse(line["REPORT_JSON:".Length..]);batches=Arr(doc.RootElement.Clone()).ToArray();var groups=batches.GroupBy(ModelKey).ToArray();modelKeys=groups.Select(g=>g.Key).ToArray();modelFilter.ItemsSource=(tierMode&&ids[ch.SelectedIndex]=="HINAMORI"?new[]{"すべてのモデル","hinamori-training-v4-A10 / 全世代"}:new[]{"すべてのモデル"}).Concat(groups.Select(g=>ModelLabel(g.First())+$"（{g.Sum(b=>Arr(Get(b,"rows")).Count())}ラン）")).ToArray();modelFilter.SelectedIndex=tierMode&&groups.Length>0?(ids[ch.SelectedIndex]=="HINAMORI"?2:1):0;FilterBatches();status.Text=batches.Length==0?"計測データなし":"読み込み完了";}catch(Exception ex){batches=Array.Empty<JsonElement>();filtered=Array.Empty<JsonElement>();modelKeys=Array.Empty<string>();modelFilter.ItemsSource=null;batch.ItemsSource=null;status.Text=ex.Message;}finally{busy=false;loading=false;ch.IsEnabled=true;Render();}}
- modelFilter.SelectionChanged+=(_,_)=>{if(!loading){FilterBatches();Render();}};batch.SelectionChanged+=(_,_)=>Render();asc.SelectionChanged+=(_,_)=>Render();chapter.SelectionChanged+=(_,_)=>Render();only.Checked+=(_,_)=>Render();only.Unchecked+=(_,_)=>Render();ch.SelectionChanged+=async (_,_)=>await Load();p.Children.Add(Btn("更新",async ()=>await Load()));p.Children.Add(Btn(tierMode?"Tier表を表示":"全体結果を表示",()=>{if(!busy&&tabs.Items.Count>1)tabs.SelectedIndex=1;}));tabs.SelectedIndex=0;_=Load();
+ modelFilter.SelectionChanged+=(_,_)=>{if(!loading){FilterBatches();Render();}};batch.SelectionChanged+=(_,_)=>Render();asc.SelectionChanged+=(_,_)=>Render();chapter.SelectionChanged+=(_,_)=>Render();only.Checked+=(_,_)=>Render();only.Unchecked+=(_,_)=>Render();ch.SelectionChanged+=async (_,_)=>await Load();p.Children.Add(Btn("更新",async ()=>await Load()));p.Children.Add(Btn("分析レポート出力（ChatGPT用）",ExportReport));p.Children.Add(Btn(tierMode?"Tier表を表示":"全体結果を表示",()=>{if(!busy&&tabs.Items.Count>1)tabs.SelectedIndex=1;}));tabs.SelectedIndex=0;_=Load();
  }
  public record RunEntry(int No,string Seed,string Asc,string 結果,string 到達情報,string Model);
 }
