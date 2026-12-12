@@ -666,11 +666,14 @@ public sealed class ManagerWindow:Window {
  void AddKeys(JsonElement r,string field,HashSet<string> set){var v=Get(r,field);if(v.ValueKind==JsonValueKind.Object)foreach(var p in v.EnumerateObject())set.Add(p.Name);}
  foreach(var r in runs){
  AddKeys(r,"cards",cardIds);AddKeys(r,"final_cards",cardIds);AddKeys(r,"card_uses",cardIds);AddKeys(r,"relic",relicIds);AddKeys(r,"final_relics",relicIds);
- foreach(var c in Arr(Get(r,"combats"))){enemyIds.Add(Str(c,"encounter"));foreach(var k in new[]{"deck","relics"})foreach(var v in Arr(Get(c,k)))if(v.ValueKind==JsonValueKind.String)(k=="deck"?cardIds:relicIds).Add(v.GetString()!);}
+ void AddInventory(JsonElement inv){foreach(var k in new[]{"deck","relics"})foreach(var v in Arr(Get(inv,k))){var id=v.ValueKind==JsonValueKind.String?v.GetString():Str(v,"id");if(!string.IsNullOrEmpty(id))(k=="deck"?cardIds:relicIds).Add(id);}}
+ foreach(var c in Arr(Get(r,"combats"))){enemyIds.Add(Str(c,"encounter"));AddInventory(c);AddInventory(Get(c,"pre_route_inventory"));AddKeys(c,"card_decisions",cardIds);foreach(var v in Arr(Get(c,"deck_ids")))if(v.ValueKind==JsonValueKind.String)cardIds.Add(v.GetString()!);foreach(var v in Arr(Get(c,"relic_ids")))if(v.ValueKind==JsonValueKind.String)relicIds.Add(v.GetString()!);}
+ foreach(var k in new[]{"boss1","boss2","boss3"}){var snap=Str(Get(r,k),"snap");if(!string.IsNullOrEmpty(snap)){try{using var doc=JsonDocument.Parse(snap);AddInventory(doc.RootElement);}catch(JsonException){}}}
+ foreach(var q in Arr(Get(r,"reward_decisions")))foreach(var v in Arr(Get(q,"options"))){var id=Str(v,"card");if(!string.IsNullOrEmpty(id)&&id!="null")cardIds.Add(id);}
  }
  string Normalize(string id,string prefix)=>id.StartsWith(prefix)?id[prefix.Length..]:id;
  var report=new{
- 形式="AIDefect分析レポート v1",出力日時=DateTimeOffset.Now,キャラクター=names[ch.SelectedIndex],モデル条件=modelFilter.Text,計測条件=batch.Text,アセンション条件=asc.Text,章条件=tierMode?chapter.Text:"全章",雛森専用カード表示=tierMode&&only.IsChecked==true,
+ 形式="AIDefect分析レポート v2",追加記録ラン数=runs.Count(x=>Str(x,"analysis_schema")=="2"),追加記録説明="hand_decisionsとplayable_decisionsは判断フレーム数（ドロー回数ではない）。selected_playsはAIの明示的使用のみ。pre_route_inventoryは直前のルート選択時の状態。observed_power_maxは観測最大値であり獲得・消費総量ではない。旧記録の欠損はゼロと扱わない。",出力日時=DateTimeOffset.Now,キャラクター=names[ch.SelectedIndex],モデル条件=modelFilter.Text,計測条件=batch.Text,アセンション条件=asc.Text,章条件=tierMode?chapter.Text:"全章",雛森専用カード表示=tierMode&&only.IsChecked==true,
  概要=new{ラン数=runs.Length,勝利=runs.Count(Win),敗北=runs.Count(x=>Get(x,"win").ValueKind==JsonValueKind.False&&Get(x,"stuck").ValueKind!=JsonValueKind.True),異常終了=runs.Count(x=>Get(x,"stuck").ValueKind==JsonValueKind.True),戦闘記録あり=runs.Count(x=>Arr(Get(x,"combats")).Any()),カード報酬記録あり=runs.Count(x=>Get(x,"cards").ValueKind==JsonValueKind.Object)},
  カード辞書=cardIds.OrderBy(x=>x).ToDictionary(x=>x,x=>new{名称=Localized("cards",Normalize(x,"CARD."),"title"),効果=Localized("cards",Normalize(x,"CARD."),"description")}),
  レリック辞書=relicIds.OrderBy(x=>x).ToDictionary(x=>x,x=>new{名称=Localized("relic",Normalize(x,"RELIC."),"title"),効果=Localized("relic",Normalize(x,"RELIC."),"description")}),
