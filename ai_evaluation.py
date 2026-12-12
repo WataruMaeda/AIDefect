@@ -55,6 +55,70 @@ if __name__=="__main__":
         prefix=next(iter(ids))+"|"
         return tuple(prefix+n for n in names), prefix+picked if picked is not None else None
     evaluator.ancient_offer=ancient_offer
+    # 計測専用の追加記録。学習・行動選択には介入しない。
+    import inspect, textwrap
+    def analysis_inventory(o, vocab, snapshot):
+        result = {}
+        for key, kind, zone in (("deck_ids", 4, 7), ("relic_ids", 5, 1)):
+            ids = [vocab[int(t[1])] for t in o.tok_ints
+                   if int(t[0]) == kind and int(t[2]) == zone and 0 <= int(t[1]) < len(vocab)]
+            if ids:
+                result[key] = ids
+        if snapshot:
+            try:
+                snap = json.loads(snapshot)
+                result["pre_route_inventory"] = {k: snap[k] for k in ("deck", "relics", "potions") if k in snap}
+            except (ValueError, TypeError, KeyError):
+                pass
+        return result
+
+    def analysis_action(o, a, vocab, battle, rewards, probs):
+        def card(j):
+            return vocab[int(o.tok_ints[j, 1])] if 0 <= j < len(o.tok_ints) and int(o.tok_ints[j, 0]) == 4 and 0 <= int(o.tok_ints[j, 1]) < len(vocab) else None
+        if o.decision.name == "CARD_REWARD":
+            rewards.append({"act": int(o.act), "floor": int(o.floor), "hp": int(o.hp),
+                            "options": [{"action": i, "card": card(int(c[1])), "kind": int(c[0]), "probability": float(probs[i]), "selected": i == a}
+                                        for i, c in enumerate(o.cand_ints[:o.num_actions])]})
+        if battle is None or not o.in_combat:
+            return
+        stats = battle.setdefault("card_decisions", {})
+        hand = {card(j) for j,t in enumerate(o.tok_ints) if int(t[0]) == 4 and int(t[2]) == 3} - {None}
+        playable = {card(int(c[1])) for c in o.cand_ints[:o.num_actions] if int(c[0]) == 2} - {None}
+        chosen = o.cand_ints[a]
+        played = card(int(chosen[1])) if int(chosen[0]) == 2 else None
+        for k in hand | playable | ({played} if played else set()):
+            st = stats.setdefault(k, {"hand_decisions": 0, "playable_decisions": 0, "selected_plays": 0})
+            st["hand_decisions"] += int(k in hand)
+            st["playable_decisions"] += int(k in playable)
+            st["selected_plays"] += int(k == played)
+        battle["decision_count"] = battle.get("decision_count", 0) + 1
+        battle["end_turn_actions"] = battle.get("end_turn_actions", 0) + int(int(chosen[0]) == 1)
+        battle["last_observed_hp"] = int(o.hp)
+        powers = battle.setdefault("observed_power_max", {})
+        for j,t in enumerate(o.tok_ints):
+            if int(t[0]) != 3 or not 0 <= int(t[1]) < len(vocab):
+                continue
+            key = vocab[int(t[1])]
+            if not any(x in key.upper() for x in ("CHANT", "EMBER", "BURN")) or key.startswith("CARDMOD:"):
+                continue
+            owner = int(t[3])
+            zone = int(o.tok_ints[owner,2]) if 0 <= owner < len(o.tok_ints) else -1
+            key = str(zone) + ":" + key
+            powers[key] = max(powers.get(key, 0), float(o.tok_feats[j,0]))
+
+    source = textwrap.dedent(inspect.getsource(evaluator.play))
+    def patch(old, new):
+        global source
+        if source.count(old) != 1:
+            raise RuntimeError("分析記録の適用箇所が一致しません: " + old)
+        source = source.replace(old, new, 1)
+    patch("ancients: dict[int, dict] = {}", "ancients: dict[int, dict] = {}\n        analysis_rewards = {}")
+    patch("offers[i] = {}", "offers[i] = {}\n            analysis_rewards[i] = []")
+    patch('"cards": card_counts(offers.pop(i, {}))', '"analysis_schema": 2, "reward_decisions": analysis_rewards.pop(i, []), "cards": card_counts(offers.pop(i, {}))')
+    patch('combats[i].append(o.extra["combat"])', 'combats[i].append(dict(o.extra["combat"], **analysis_inventory(o, vocab, snap_of.get(i))))')
+    patch("for k, (i, a) in enumerate(zip(ids, acts)):", "for k, (i, a) in enumerate(zip(ids, acts)):\n                if mode_of[i] == MODE_RUN:\n                    analysis_action(obs[i], a, vocab, combats[i][-1] if combats[i] else None, analysis_rewards[i], probs[k])")
+    evaluator.__dict__.update(analysis_inventory=analysis_inventory, analysis_action=analysis_action)
+    exec(compile(source, "<analysis-evaluator>", "exec"), evaluator.__dict__)
     original=evaluator.describe
     def describe(obs,action,probs):
         row=original(obs,action,probs)
