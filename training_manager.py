@@ -138,6 +138,13 @@ def list_models():
     return rows
 
 def supervise(args):
+    priority = json.loads(args.priority)
+    if priority:
+        import re
+        if not isinstance(priority.get("cards"), list) or not priority["cards"] or not all(isinstance(c,str) and re.fullmatch(r"HINAMORIMOD-[A-Z0-9_]+",c) for c in priority["cards"]):
+            raise ValueError("優先取得カードが不正です")
+        if priority.get("chapter") not in (1,2,3) or priority.get("limit") not in (0,1,2,3) or not 0 < priority.get("rate",0) < 1:
+            raise ValueError("探索条件が不正です")
     folder = model_dir(args.name)
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / "supervisor.lock").open("a") as lock:
@@ -167,7 +174,7 @@ def supervise(args):
 def recover(args, folder, session):
     stop = folder / "stop.request"
     stop.unlink(missing_ok=True)
-    env = dict(os.environ, HINAMORI_ENVS=str(args.envs), HINAMORI_ASCENSION=str(args.ascension), PYTHONUNBUFFERED="1")
+    env = dict(os.environ, HINAMORI_ENVS=str(args.envs), HINAMORI_ASCENSION=str(args.ascension), AIDEFECT_TRAIN_PRIORITY=json.dumps(priority), PYTHONUNBUFFERED="1")
     env["PATH"] = str(Path.home()/".dotnet") + ":" + env.get("PATH", "")
     env.setdefault("STS2_DIR", args.game)
     started = time.monotonic()
@@ -409,6 +416,7 @@ def main():
     t.add_argument("envs", type=int, choices=range(1,17))
     t.add_argument("game")
     t.add_argument("--initial", default="")
+    t.add_argument("--priority", default="{}")
     t.add_argument("--ascension", type=int, choices=range(11), default=0)
     t.add_argument("--timeout", type=int, default=600)
     s = sub.add_parser("stop")
