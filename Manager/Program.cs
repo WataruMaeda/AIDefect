@@ -299,6 +299,21 @@ public sealed class ManagerWindow:Window {
  ch.SelectionChanged+=(_,_)=>ConfigureModes();
  mode.SelectionChanged+=(_,_)=>{if(changing)return;UpdateMode();if(saved.IsEnabled&&groups.Count==0)refresh.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));};
  p.Dispatcher.BeginInvoke(new Action(ConfigureModes),System.Windows.Threading.DispatcherPriority.Loaded);
+ var experiment=new StackPanel{Margin=new Thickness(12)};
+ var enablePriority=new CheckBox{Content="指定カード優先取得を有効にする"};
+ experiment.Children.Add(enablePriority);
+ var cap=Choice(new[]{"制限なし","1枚まで","2枚まで","3枚まで"});Field(experiment,"1種類あたりの報酬取得上限",cap);
+ var until=Choice(new[]{"第1章のみ","第2章まで","全章"},2);Field(experiment,"優先取得する章",until);
+ var checks=Locale("cards").Where(x=>x.Key.StartsWith("HINAMORIMOD-")&&x.Key.EndsWith(".title")).ToDictionary(x=>x.Key[..^6],x=>new CheckBox{Content=x.Value,ToolTip=Localized("cards",x.Key[..^6],"description"),Margin=new Thickness(0,3,0,3)});
+ void SelectSet(params string[] keys){foreach(var pair in checks)if(keys.Contains(pair.Key.Replace("HINAMORIMOD-","").Replace("_MOMO","")))pair.Value.IsChecked=true;}
+ var chant=new[]{"KIDO_PRODIGY","DEVOTED_HEART","CRAWLING_ROPE","DESIRE_TO_HELP","LIE"};
+ experiment.Children.Add(Btn("詠唱獲得軸",()=>SelectSet(chant)));
+ experiment.Children.Add(Btn("鬼道軸",()=>{SelectSet(chant.Concat(new[]{"KIDO_APPLICATION","FULL_INCANTATION","RESOLUTE_ACTION","ALLIED_RESCUE","KIDO_PRACTICE"}).ToArray());foreach(var c in checks.Values)if(c.Content?.ToString()?.StartsWith("破道の")==true||c.Content?.ToString()?.StartsWith("縛道の")==true)c.IsChecked=true;}));
+ experiment.Children.Add(Btn("火傷軸",()=>SelectSet("AS_A_LIEUTENANT","FLAME_EXPLOSION","TOBIUME_SUPPORT","TOBIUME_BLAZING_FLAME","TOBIUME_FOLLOW_UP_STRIKE","ABOLISHING_FLAMES","CRAWLING_FLAME","UNHEALED_WOUNDS")));
+ experiment.Children.Add(Btn("火種軸",()=>SelectSet("ORCHESTRATED_TRAGEDY","FLAME_RESTRAINT","ENTANGLED_FEELINGS","BLADE_OF_FURY","FALSE_TRUTH")));
+ experiment.Children.Add(Btn("全解除",()=>{foreach(var c in checks.Values)c.IsChecked=false;}));
+ foreach(var c in checks.Values)experiment.Children.Add(c);
+ pages.Items.Add(Tab("優先取得設定",new ScrollViewer{Content=experiment,VerticalScrollBarVisibility=ScrollBarVisibility.Auto}));
  var status=Text("待機中");var log=new TextBox{IsReadOnly=true,AcceptsReturn=true,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,TextWrapping=TextWrapping.Wrap};Button? start=null;
  start=Btn("計測開始",async ()=>{if(busy)return;if(!int.TryParse(runs.Text,out var n)||n<1||n>100000){MessageBox.Show("ラン回数は1〜100000");return;}string selected="";
  if(Mode()=="学習済みモデル"){if(saved.SelectedIndex<0||saved.SelectedIndex>=paths.Count){MessageBox.Show("保存済みモデルを選択してください");pages.SelectedIndex=1;return;}selected=paths[saved.SelectedIndex];}
@@ -306,9 +321,13 @@ public sealed class ManagerWindow:Window {
  else if(Mode()=="既定モデル"&&IsHina())selected="@transfer";
  var prefix=seedMode.SelectedIndex==0?"R"+Guid.NewGuid().ToString("N").Substring(0,9).ToUpperInvariant():seedMode.SelectedIndex==1?(IsHina()?"HINATRANS":"TEST"):seedPrefix.Text.Trim().ToUpperInvariant();
  if(!System.Text.RegularExpressions.Regex.IsMatch(prefix,@"^[A-Z0-9]{1,12}$")){MessageBox.Show("シード識別子は英数字1〜12文字で指定してください");return;}
+ var priorityCards=checks.Where(x=>x.Value.IsChecked==true).Select(x=>x.Key).ToArray();
+ if(enablePriority.IsChecked==true&&(!IsHina()||Mode()=="ランダムAI"||priorityCards.Length==0)){MessageBox.Show("雛森のモデルと対象カードを選択してください");return;}
+ var priorityJson=enablePriority.IsChecked==true?JsonSerializer.Serialize(new{cards=priorityCards,limit=cap.SelectedIndex,chapter=until.SelectedIndex+1}):"{}";
+ experiment.IsEnabled=false;
  seedPrefix.Text=prefix;seedMode.IsEnabled=seedPrefix.IsEnabled=false;
- busy=true;start!.IsEnabled=false;ch.IsEnabled=false;mode.IsEnabled=family.IsEnabled=saved.IsEnabled=refresh.IsEnabled=asc.IsEnabled=runs.IsEnabled=device.IsEnabled=model.IsEnabled=false;log.Clear();status.Text="計測中";pages.SelectedIndex=2;
- try{using var proc=new Process{StartInfo=Command("run",ids[ch.SelectedIndex],asc.Text,n.ToString(),device.Text,selected,prefix)};void Append(string? s){if(s!=null)Dispatcher.BeginInvoke(new Action(()=>{log.AppendText(s+Environment.NewLine);log.ScrollToEnd();}));}proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();status.Text=proc.ExitCode==0?"完了":"エラー "+proc.ExitCode;}catch(Exception ex){status.Text=ex.Message;}finally{busy=false;start.IsEnabled=true;ch.IsEnabled=asc.IsEnabled=runs.IsEnabled=mode.IsEnabled=true;seedMode.IsEnabled=true;seedPrefix.IsEnabled=seedMode.SelectedIndex==2;UpdateMode();}});
+ busy=true;start!.IsEnabled=false;ch.IsEnabled=false;mode.IsEnabled=family.IsEnabled=saved.IsEnabled=refresh.IsEnabled=asc.IsEnabled=runs.IsEnabled=device.IsEnabled=model.IsEnabled=false;log.Clear();status.Text="計測中";pages.SelectedIndex=3;
+ try{using var proc=new Process{StartInfo=Command("run",ids[ch.SelectedIndex],asc.Text,n.ToString(),device.Text,selected,prefix,priorityJson)};void Append(string? s){if(s!=null)Dispatcher.BeginInvoke(new Action(()=>{log.AppendText(s+Environment.NewLine);log.ScrollToEnd();}));}proc.OutputDataReceived+=(_,e)=>Append(e.Data);proc.ErrorDataReceived+=(_,e)=>Append(e.Data);proc.Start();proc.BeginOutputReadLine();proc.BeginErrorReadLine();await proc.WaitForExitAsync();status.Text=proc.ExitCode==0?"完了":"エラー "+proc.ExitCode;}catch(Exception ex){status.Text=ex.Message;}finally{busy=false;start.IsEnabled=true;ch.IsEnabled=asc.IsEnabled=runs.IsEnabled=mode.IsEnabled=true;experiment.IsEnabled=true;seedMode.IsEnabled=true;seedPrefix.IsEnabled=seedMode.SelectedIndex==2;UpdateMode();}});
  pages.Items.Add(Tab("実行ログ",log));var footer=new StackPanel();footer.Children.Add(start);footer.Children.Add(status);footer.Children.Add(Btn("結果確認へ",()=>{if(!busy)Results();}));DockPanel.SetDock(footer,Dock.Bottom);root.Children.Add(footer);root.Children.Add(pages);
  }
  static JsonElement Get(JsonElement e,string key)=>e.ValueKind==JsonValueKind.Object&&e.TryGetProperty(key,out var v)?v:default;
@@ -606,7 +625,7 @@ public sealed class ManagerWindow:Window {
  }
  void Results(bool tierMode=false){
  Localization.Clear();
- var header=Page(tierMode?"カード評価・Tier表":"結果確認");var p=new StackPanel{Margin=new Thickness(12)};var ch=Characters();Field(p,"キャラクター",ch);var modelFilter=new ComboBox{Margin=new Thickness(0,4,0,8)};Field(p,"モデル（計測時の世代）",modelFilter);var batch=new ComboBox{Margin=new Thickness(0,4,0,8)};Field(p,"計測結果（日時・難易度・ラン数）",batch);var asc=Choice(new[]{"全アセンション"}.Concat(Enumerable.Range(0,11).Select(i=>"A"+i)));Field(p,"アセンション",asc);var chapter=Choice(new[]{"全章","1章","2章","3章"});var only=new CheckBox{Content="雛森専用カードのみ表示"};if(tierMode){Field(p,"提示・取得した章",chapter);p.Children.Add(only);}var status=Text("");p.Children.Add(status);var tabs=new TabControl();var conditions=Tab("表示条件",new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});root.Children.Add(tabs);tabs.Items.Add(conditions);JsonElement[] batches=Array.Empty<JsonElement>();bool loading=false;
+ var header=Page(tierMode?"カード評価・Tier表":"結果確認");var p=new StackPanel{Margin=new Thickness(12)};var ch=Characters();Field(p,"キャラクター",ch);var modelFilter=new ComboBox{Margin=new Thickness(0,4,0,8)};Field(p,"モデル（計測時の世代）",modelFilter);var batch=new ComboBox{Margin=new Thickness(0,4,0,8)};Field(p,"計測結果（日時・難易度・ラン数）",batch);var asc=Choice(new[]{"全アセンション"}.Concat(Enumerable.Range(0,11).Select(i=>"A"+i)));Field(p,"アセンション",asc);var experimentFilter=Choice(new[]{"通常計測","実験計測","すべて"});Field(p,"計測方式",experimentFilter);var chapter=Choice(new[]{"全章","1章","2章","3章"});var only=new CheckBox{Content="雛森専用カードのみ表示"};if(tierMode){Field(p,"提示・取得した章",chapter);p.Children.Add(only);}var status=Text("");p.Children.Add(status);var tabs=new TabControl();var conditions=Tab("表示条件",new ScrollViewer{Content=p,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});root.Children.Add(tabs);tabs.Items.Add(conditions);JsonElement[] batches=Array.Empty<JsonElement>();bool loading=false;
  JsonElement[] filtered=Array.Empty<JsonElement>();string[] modelKeys=Array.Empty<string>();
  string ModelKey(JsonElement b){
  var path=Str(b,"model");var hash=Str(b,"model_sha256");
@@ -630,7 +649,8 @@ public sealed class ManagerWindow:Window {
  asc.IsEnabled=!Pooled();batch.IsEnabled=!Pooled();
  if(Pooled())asc.SelectedIndex=11;
  filtered=Pooled()?batches.Where(b=>HasHinaV4A10(b)&&Arr(Get(b,"rows")).Any(r=>Str(r,"asc")=="10")).ToArray():index>=0&&index<modelKeys.Length?batches.Where(b=>ModelKey(b)==modelKeys[index]).ToArray():batches;
- batch.ItemsSource=new[]{$"すべての計測結果（{filtered.Sum(b=>Arr(Get(b,"rows")).Count(r=>!Pooled()||Str(r,"asc")=="10"))}ラン）"}.Concat(filtered.Select(BatchLabel)).ToArray();
+ filtered=filtered.Where(b=>experimentFilter.SelectedIndex==2||(Arr(Get(Get(b,"priority"),"cards")).Any()==(experimentFilter.SelectedIndex==1))).ToArray();
+ batch.ItemsSource=new[]{$"すべての計測結果（{filtered.Sum(b=>Arr(Get(b,"rows")).Count(r=>!Pooled()||Str(r,"asc")=="10"))}ラン）"}.Concat(filtered.Select(b=>(Arr(Get(Get(b,"priority"),"cards")).Any()?"【実験】":"")+BatchLabel(b))).ToArray();
  batch.SelectedIndex=0;
  }finally{loading=false;}
  }
@@ -657,7 +677,7 @@ public sealed class ManagerWindow:Window {
  try{
  var selected=batch.SelectedIndex;
  var groups=(selected>0?filtered.Skip(selected-1).Take(1):filtered).Select(b=>new{
- 計測ID=Str(b,"id"),日時=Str(b,"created"),モデル=ModelLabel(b),モデルハッシュ=Str(b,"model_sha256"),
+ 計測ID=Str(b,"id"),日時=Str(b,"created"),モデル=ModelLabel(b),モデルハッシュ=Str(b,"model_sha256"),優先取得条件=Get(b,"priority").ValueKind==JsonValueKind.Object?Get(b,"priority"):(JsonElement?)null,
  ラン=Arr(Get(b,"rows")).Where(r=>asc.SelectedIndex<=0||Str(r,"asc")== (asc.SelectedIndex-1).ToString()).ToArray()
  }).Where(b=>b.ラン.Length>0).ToArray();
  var runs=groups.SelectMany(b=>b.ラン).ToArray();
@@ -719,6 +739,7 @@ public sealed class ManagerWindow:Window {
  }catch(Exception ex){MessageBox.Show("レポート出力に失敗しました："+ex.Message);}
  }
  async Task Load(){if(busy)return;busy=true;loading=true;ch.IsEnabled=false;status.Text="読み込み中";try{using var proc=Process.Start(Command("report",ids[ch.SelectedIndex]))!;var stdout=proc.StandardOutput.ReadToEndAsync();var stderr=proc.StandardError.ReadToEndAsync();await proc.WaitForExitAsync();var output=await stdout;var error=await stderr;if(proc.ExitCode!=0)throw new Exception(error);var line=output.Split('\n').LastOrDefault(x=>x.StartsWith("REPORT_JSON:"))??throw new Exception("結果データなし");using var doc=JsonDocument.Parse(line["REPORT_JSON:".Length..]);batches=Arr(doc.RootElement.Clone()).ToArray();var groups=batches.GroupBy(ModelKey).ToArray();modelKeys=groups.Select(g=>g.Key).ToArray();modelFilter.ItemsSource=(tierMode&&ids[ch.SelectedIndex]=="HINAMORI"?new[]{"すべてのモデル","hinamori-training-v4-A10 / 全世代"}:new[]{"すべてのモデル"}).Concat(groups.Select(g=>ModelLabel(g.First())+$"（{g.Sum(b=>Arr(Get(b,"rows")).Count())}ラン）")).ToArray();modelFilter.SelectedIndex=tierMode&&groups.Length>0?(ids[ch.SelectedIndex]=="HINAMORI"?2:1):0;FilterBatches();status.Text=batches.Length==0?"計測データなし":"読み込み完了";}catch(Exception ex){batches=Array.Empty<JsonElement>();filtered=Array.Empty<JsonElement>();modelKeys=Array.Empty<string>();modelFilter.ItemsSource=null;batch.ItemsSource=null;status.Text=ex.Message;}finally{busy=false;loading=false;ch.IsEnabled=true;Render();}}
+ experimentFilter.SelectionChanged+=(_,_)=>{if(!loading){FilterBatches();Render();}};
  modelFilter.SelectionChanged+=(_,_)=>{if(!loading){FilterBatches();Render();}};batch.SelectionChanged+=(_,_)=>Render();asc.SelectionChanged+=(_,_)=>Render();chapter.SelectionChanged+=(_,_)=>Render();only.Checked+=(_,_)=>Render();only.Unchecked+=(_,_)=>Render();ch.SelectionChanged+=async (_,_)=>await Load();p.Children.Add(Btn("更新",async ()=>await Load()));p.Children.Add(Btn("分析レポート出力（ChatGPT用）",ExportReport));p.Children.Add(Btn(tierMode?"Tier表を表示":"全体結果を表示",()=>{if(!busy&&tabs.Items.Count>1)tabs.SelectedIndex=1;}));tabs.SelectedIndex=0;_=Load();
  }
  public record RunEntry(int No,string Seed,string Asc,string 結果,string 到達情報,string Model);
