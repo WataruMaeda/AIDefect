@@ -434,6 +434,8 @@ def main():
     e.add_argument("name")
     d = sub.add_parser("details")
     d.add_argument("name")
+    export = sub.add_parser("report")
+    export.add_argument("name")
     merge = sub.add_parser("merge")
     merge.add_argument("source")
     merge.add_argument("target")
@@ -450,6 +452,14 @@ def main():
         return supervise(a)
     if a.cmd == "stop":
         (model_dir(a.name)/"stop.request").touch()
+    if a.cmd == "report":
+        from training_stats import report
+        folder = model_dir(a.name)
+        if not folder.is_dir(): raise ValueError("モデルが存在しません")
+        with (folder/"supervisor.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            sessions = read_jsonl(folder/"training_sessions.jsonl")
+            emit({"format":"AIDefect-training-report-v1","model":a.name,"exported_at":datetime.datetime.now(datetime.timezone.utc).isoformat(),"summary":report(folder),"status":read_status(folder),"sessions":sessions,"runs":read_jsonl(folder/"completed_rollouts.jsonl"),"errors":read_jsonl(folder/"training_errors.jsonl"),"warnings":read_jsonl(folder/"training_warnings.jsonl"),"notes":"正常終了した収集ランの記録。PPO採用サンプルとは異なる。旧記録の欠損はゼロとみなさない。介入条件は実行履歴、行動記録を参照。"})
     if a.cmd == "details":
         from training_stats import report
         folder = model_dir(a.name)
